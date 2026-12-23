@@ -13,8 +13,10 @@ import time
 from typing import Callable, Optional
 
 FRESH_SECONDS = 60.0
+FRESH_TEXT_SECONDS = 30.0
 POLL_SECONDS = 0.5
 CF_DIB = 8
+CF_UNICODETEXT = 13
 CF_DIBV5 = 17
 
 
@@ -34,16 +36,34 @@ def _has_image() -> bool:
     return bool(png and user32.IsClipboardFormatAvailable(png))
 
 
+def _has_text() -> bool:
+    import ctypes
+
+    return bool(ctypes.windll.user32.IsClipboardFormatAvailable(CF_UNICODETEXT))
+
+
+def _foreground_hwnd() -> int:
+    import ctypes
+
+    return int(ctypes.windll.user32.GetForegroundWindow() or 0)
+
+
 class ClipboardImageWatcher:
     def __init__(self, sequence: Callable[[], int] = _sequence, has_image: Callable[[], bool] = _has_image,
-                 clock: Callable[[], float] = time.monotonic, poll_seconds: float = POLL_SECONDS):
+                 clock: Callable[[], float] = time.monotonic, poll_seconds: float = POLL_SECONDS,
+                 has_text: Callable[[], bool] = _has_text,
+                 foreground_hwnd: Callable[[], int] = _foreground_hwnd):
         self._sequence = sequence
         self._has_image = has_image
+        self._has_text = has_text
+        self._foreground_hwnd = foreground_hwnd
         self._clock = clock
         self._poll_seconds = poll_seconds
         self._lock = threading.Lock()
         self._last_seq: Optional[int] = None
         self._image_at: Optional[float] = None
+        self._text_at: Optional[float] = None
+        self._text_hwnd: int = 0
         self._paused = 0
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -63,11 +83,25 @@ class ClipboardImageWatcher:
                 return
             if seq != self._last_seq:
                 self._last_seq = seq
+                now = self._clock()
                 try:
                     image = self._has_image()
                 except Exception:
                     image = False
-                self._image_at = self._clock() if image else None
+                self._image_at = now if image else None
+                try:
+                    text = self._has_text()
+                except Exception:
+                    text = False
+                if text:
+                    self._text_at = now
+                    try:
+                        self._text_hwnd = int(self._foreground_hwnd() or 0)
+                    except Exception:
+                        self._text_hwnd = 0
+                else:
+                    self._text_at = None
+                    self._text_hwnd = 0
 
     def start(self) -> None:
         if self._thread is not None:
@@ -87,7 +121,8 @@ class ClipboardImageWatcher:
     # ---- the app's own clipboard use
     def pause(self) -> None:
         """Before the app touches the clipboard: first record any change that is already there (a
-        Win+Shift+S made just before the hotkey), then ignore changes until resume()."""
+        Win+Shift+S made just before the hotkey, or an OSC 52 copy-on-select from Claude Code),
+        then ignore changes until resume()."""
         self.poll()
         with self._lock:
             self._paused += 1
@@ -111,4 +146,18 @@ class ClipboardImageWatcher:
 
     def has_fresh_image(self, max_age: float = FRESH_SECONDS) -> bool:
         age = self.fresh_image_age()
+        return age is not None and age <= max_age
+
+    def fresh_text_age(self, hwnd: Optional[int] = None) -> Optional[float]:
+        """Seconds since text arrived on the clipboard (optionally restricted to foreground
+        ``hwnd``), or None if no fresh text arrived from that window."""
+        with self._lock:
+            if self._text_at is None:
+                return None
+            if hwnd and self._text_hwnd != hwnd:
+                return None
+            return self._clock() - self._text_at
+
+    def has_fresh_text(self, max_age: float = FRESH_TEXT_SECONDS, hwnd: Optional[int] = None) -> bool:
+        age = self.fresh_text_age(hwnd=hwnd)
         return age is not None and age <= max_age

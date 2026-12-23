@@ -240,7 +240,9 @@ def read_uia_terminal_selection(hwnd: int) -> str:
                     for i in range(n):
                         txt = sels.GetElement(i).GetText(-1) or ""
                         if txt.strip():
-                            parts.append(txt)
+                            # Windows Terminal pads UIA selection lines to the full column width
+                            cleaned_lines = "\n".join(line.rstrip() for line in txt.splitlines())
+                            parts.append(cleaned_lines)
                     return "\n".join(parts)
                 except Exception:
                     return ""
@@ -793,6 +795,22 @@ class TextCapturer:
             prev = backup.get("text")
             if prev and prev != CLIPBOARD_SENTINEL and self.has_speakable_content(prev):
                 selected = prev
+
+        # Fullscreen TUI apps inside PowerShell / Windows Terminal / VS Code (e.g. Claude Code)
+        # capture mouse selection themselves and push the highlighted text directly to the Windows
+        # clipboard via OSC 52 on mouse release (or /copy). When native terminal copy finds nothing
+        # because the TUI owns the mouse, read that fresh clipboard text if it arrived from THIS
+        # exact terminal window within the last 30 seconds.
+        if not selected and host in (HOST_TERMINAL, HOST_VSCODE):
+            watcher = self.clipboard_watcher
+            has_fresh = getattr(watcher, "has_fresh_text", None)
+            if callable(has_fresh) and has_fresh(hwnd=hwnd):
+                prev = backup.get("text")
+                if prev and prev != CLIPBOARD_SENTINEL and self.has_speakable_content(prev):
+                    logging.info(
+                        f"Captured fresh terminal/TUI clipboard selection ({len(prev)} chars, host={host})."
+                    )
+                    selected = prev
 
         cleaned = self.clean_text(selected)
         if snap is not None and self.capture_images and host == HOST_GUI:

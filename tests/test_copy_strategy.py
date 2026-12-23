@@ -130,6 +130,41 @@ class TestCaptureKeys(unittest.TestCase):
         self.assertEqual(sent, [COPY_CTRL_INSERT, COPY_CTRL_SHIFT_C])
         self.assertNotIn(COPY_CTRL_C, sent)
 
+    def test_claude_code_osc52_fresh_terminal_clipboard_selection_is_read(self):
+        from src.clipboard_watch import ClipboardImageWatcher
+
+        seq, now, fg = [10], [1000.0], [500]
+        watcher = ClipboardImageWatcher(
+            sequence=lambda: seq[0],
+            has_image=lambda: False,
+            has_text=lambda: True,
+            foreground_hwnd=lambda: fg[0],
+            clock=lambda: now[0],
+        )
+        watcher.poll()  # baseline before user selects anything
+
+        # 1) Claude Code running in Windows Terminal (hwnd=500) pushes drag-selection via OSC 52
+        cb = FakeClipboard({CF_UNICODETEXT: utf16z("Claude Code selected answer")})
+        seq[0] += 1  # clipboard changed while hwnd=500 was foreground!
+        cap = TextCapturer(clipboard_api=cb, uia_selection_fn=lambda h: "")
+        cap.clipboard_watcher = watcher
+        cap.send_copy_keys = lambda combo: None  # native Ctrl+Insert/Ctrl+Shift+C copy nothing in TUI
+        cap.release_hotkey_keys = lambda: None
+        cap.get_foreground_window_info = lambda: (500, "CASCADIA_HOSTING_WINDOW_CLASS", "✳ Claude Code")
+        cap.get_foreground_process_name = lambda hwnd: "WindowsTerminal.exe"
+        with mock.patch("src.text_capturer.windows_terminal_copy_on_select", return_value=False):
+            self.assertEqual(cap.get_selected_text(timeout_ms=100), "Claude Code selected answer")
+        self.assertIsNone(cap.last_capture_issue)
+
+        # 2) Clipboard text that came from a DIFFERENT window (Chrome, hwnd=999) is NOT read in terminal
+        fg[0] = 999
+        seq[0] += 1
+        cb.data = {CF_UNICODETEXT: utf16z("stale chrome copy")}
+        watcher.poll()
+        with mock.patch("src.text_capturer.windows_terminal_copy_on_select", return_value=False):
+            self.assertEqual(cap.get_selected_text(timeout_ms=100), "")
+        self.assertEqual(cap.last_capture_issue, CAPTURE_ISSUE_NOTHING_COPIED)
+
     def test_normal_apps_keep_ctrl_c(self):
         cap, _, sent = make_capturer("Notepad", "Notepad.exe", "notepad text", {COPY_CTRL_C})
         self.assertEqual(cap.get_selected_text(timeout_ms=200), "notepad text")
