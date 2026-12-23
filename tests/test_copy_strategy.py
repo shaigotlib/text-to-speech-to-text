@@ -190,6 +190,17 @@ class TestRawKeyEvents(unittest.TestCase):
         ups = [c.args[0] for c in rec.keybd_event.call_args_list if c.args[2] & 0x2]
         self.assertIn(0x54, ups)  # releases the T of Ctrl+Alt+T too
 
+    def test_release_hotkey_keys_releases_only_held_modifiers_in_safe_order(self):
+        cap = TextCapturer(clipboard_api=FakeClipboard())
+        rec = mock.MagicMock()
+        # Simulate Left Ctrl (0xA2) and Left Alt (0xA4) physically held, nothing else
+        rec.GetAsyncKeyState.side_effect = lambda vk: 0x8000 if vk in (0xA2, 0xA4) else 0
+        cap._user32 = rec
+        cap.release_hotkey_keys()
+        ups = [c.args[0] for c in rec.keybd_event.call_args_list if c.args[2] & 0x2]
+        # Only LAlt then LCtrl released — never spurious RAlt/VK_MENU/R/T
+        self.assertEqual(ups, [0xA4, 0xA2])
+
 
 class TestSpokenNotice(unittest.TestCase):
     def make(self, issue):

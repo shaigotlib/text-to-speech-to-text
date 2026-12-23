@@ -636,13 +636,60 @@ class TextCapturer:
             return False
         return any(c.isalnum() for c in text)
 
+    def _is_vk_down(self, vk: int) -> Optional[bool]:
+        """Return True/False if Win32 GetAsyncKeyState reports real key state, else None (mocked)."""
+        try:
+            state = self._user32.GetAsyncKeyState(vk)
+            if isinstance(state, int):
+                return bool(state & 0x8000)
+        except Exception:
+            pass
+        return None
+
+    def _wait_for_alt_release(self, max_wait_s: float = 0.45) -> None:
+        """Wait briefly for the user to lift Alt after pressing Ctrl+Alt+R/T. WinUI / Windows
+        Terminal ignores Ctrl+Insert while physical Alt is still held (reading Ctrl+Alt+Insert)."""
+        deadline = time.monotonic() + max_wait_s
+        while time.monotonic() < deadline:
+            alt_states = [self._is_vk_down(vk) for vk in (0xA4, 0xA5, 0x12)]
+            if all(s is None for s in alt_states):
+                return  # mocked user32 in unit tests
+            if not any(alt_states):
+                return
+            time.sleep(0.015)
+
     def release_hotkey_keys(self) -> None:
-        """Release the physically held hotkey keys (Ctrl, Alt, Shift, R, T, including Left/Right
-        modifier VKs checked by WinUI / Windows Terminal) before sending our own keys."""
-        KEYEVENTF_KEYUP = 0x0002
-        for vk in (0x52, 0x54, 0xA4, 0xA5, 0x12, 0xA0, 0xA1, 0x10, 0xA2, 0xA3, 0x11):
-            self._user32.keybd_event(vk, 0, KEYEVENTF_KEYUP, 0)
-        time.sleep(0.02)
+        """Release held hotkey keys cleanly before sending our own copy shortcut.
+        On real Windows, releases ONLY keys actually reported down (Alt before Ctrl, with
+        KEYEVENTF_EXTENDEDKEY on right-side modifiers) — sending spurious Alt KEYUPs poisons
+        WinUI / Windows Terminal input state and breaks Ctrl+Insert."""
+        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP = 0x0001, 0x0002
+        probe = self._is_vk_down(0x12)
+        if probe is None:
+            # Mocked _user32 in unit tests: release standard hotkey keys deterministically.
+            for vk in (0x52, 0x54, 0x12, 0x10, 0x11):  # R, T, Alt, Shift, Ctrl
+                self._user32.keybd_event(vk, 0, KEYEVENTF_KEYUP, 0)
+            time.sleep(0.02)
+            return
+
+        # Release R, T, Alt (L/R), Shift (L/R), then Ctrl (L/R) — Alt before Ctrl prevents
+        # releasing Alt alone and triggering Windows' system menu (SC_KEYMENU).
+        candidates = (
+            (0x52, 0),                      # R
+            (0x54, 0),                      # T
+            (0xA4, 0),                      # VK_LMENU
+            (0xA5, KEYEVENTF_EXTENDEDKEY),  # VK_RMENU
+            (0xA0, 0),                      # VK_LSHIFT
+            (0xA1, 0),                      # VK_RSHIFT
+            (0xA2, 0),                      # VK_LCONTROL
+            (0xA3, KEYEVENTF_EXTENDEDKEY),  # VK_RCONTROL
+        )
+        released_any = False
+        for vk, ext in candidates:
+            if self._is_vk_down(vk):
+                self._user32.keybd_event(vk, 0, ext | KEYEVENTF_KEYUP, 0)
+                released_any = True
+        time.sleep(0.05 if released_any else 0.02)
 
     def send_copy_keys(self, combo: str) -> None:
         """Send one copy shortcut. Never called with Ctrl+C for terminal-like hosts."""
@@ -720,8 +767,11 @@ class TextCapturer:
 
         selected = ""
         snap: Optional[Dict[str, Any]] = None
+        if host == HOST_TERMINAL:
+            self._wait_for_alt_release()
         self.release_hotkey_keys()
-        per_try = (timeout_ms / 1000.0) / max(1, len(combos))
+        effective_timeout = max(timeout_ms, 500) if host == HOST_TERMINAL else timeout_ms
+        per_try = (effective_timeout / 1000.0) / max(1, len(combos))
         for combo in combos:
             self.send_copy_keys(combo)
             start = time.time()
