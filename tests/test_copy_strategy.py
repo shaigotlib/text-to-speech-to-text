@@ -35,6 +35,8 @@ class TestClassifyHost(unittest.TestCase):
         cases = [
             ("CASCADIA_HOSTING_WINDOW_CLASS", "WindowsTerminal.exe", HOST_TERMINAL),
             ("ConsoleWindowClass", "conhost.exe", HOST_TERMINAL),
+            ("ConsoleWindowClass", "powershell.exe", HOST_TERMINAL),
+            ("ConsoleWindowClass", "pwsh.exe", HOST_TERMINAL),
             ("PseudoConsoleWindow", "", HOST_TERMINAL),
             ("mintty", "mintty.exe", HOST_TERMINAL),
             ("VirtualConsoleClass", "ConEmu64.exe", HOST_TERMINAL),
@@ -106,6 +108,27 @@ class TestCaptureKeys(unittest.TestCase):
         cap, _, sent = make_capturer("SunAwtFrame", "idea64.exe", None, set())
         cap.get_selected_text(timeout_ms=120)
         self.assertEqual(sent, [COPY_CTRL_INSERT])
+
+    def test_windows_terminal_direct_uia_selection_reads_powershell_without_keys(self):
+        cb = FakeClipboard({CF_UNICODETEXT: utf16z("previous clipboard")})
+        sent = []
+        cap = TextCapturer(clipboard_api=cb, uia_selection_fn=lambda hwnd: "Get-Process | Select-Object Name")
+        cap.send_copy_keys = lambda combo: sent.append(combo)
+        cap.release_hotkey_keys = lambda: None
+        cap.get_foreground_window_info = lambda: (777, "CASCADIA_HOSTING_WINDOW_CLASS", "Windows PowerShell")
+        cap.get_foreground_process_name = lambda hwnd: "WindowsTerminal.exe"
+        self.assertEqual(cap.get_selected_text(timeout_ms=200), "Get-Process | Select-Object Name")
+        self.assertEqual(sent, [])  # zero keystrokes sent when UIA selection succeeds
+        self.assertEqual(cb.data, {CF_UNICODETEXT: utf16z("previous clipboard")})
+
+    def test_windows_terminal_falls_back_to_ctrl_shift_c_when_ctrl_insert_fails(self):
+        cap, _, sent = make_capturer(
+            "CASCADIA_HOSTING_WINDOW_CLASS", "WindowsTerminal.exe", "powershell output line", {COPY_CTRL_SHIFT_C}
+        )
+        with mock.patch("src.text_capturer.windows_terminal_copy_on_select", return_value=False):
+            self.assertEqual(cap.get_selected_text(timeout_ms=250), "powershell output line")
+        self.assertEqual(sent, [COPY_CTRL_INSERT, COPY_CTRL_SHIFT_C])
+        self.assertNotIn(COPY_CTRL_C, sent)
 
     def test_normal_apps_keep_ctrl_c(self):
         cap, _, sent = make_capturer("Notepad", "Notepad.exe", "notepad text", {COPY_CTRL_C})

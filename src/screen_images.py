@@ -385,7 +385,9 @@ class UiaBackend:
     def _text_pattern(self, element, UIA):
         try:
             p = element.GetCurrentPattern(UIA_TEXT_PATTERN)
-            return p.QueryInterface(UIA.IUIAutomationTextPattern) if p else None
+            if not p:
+                return None
+            return p.QueryInterface(UIA.IUIAutomationTextPattern) if hasattr(p, "QueryInterface") else p
         except Exception:
             return None
 
@@ -852,6 +854,11 @@ class UiaBackend:
                 return None
         except Exception:
             return None
+        # A control exposing TextPattern directly (e.g. Windows Terminal TermControl or conhost
+        # Text Area, which have CurrentControlType == UIA_TEXT and CurrentName == 'Windows PowerShell')
+        # is a selectable text viewport, never an unselectable UI label.
+        if self._text_pattern(hit, UIA) is not None:
+            return None
         walker = uia.RawViewWalker
         if self._has_edit_ancestor(hit, walker):
             return None
@@ -867,6 +874,8 @@ class UiaBackend:
             except Exception:
                 break
             if ctype in POINTER_TEXT_STOP_TYPES:
+                break
+            if self._text_pattern(e, UIA) is not None:
                 break
             if ctype in UNSELECTABLE_CONTROL_TYPES:
                 return self._element_text(e, walker, UIA)

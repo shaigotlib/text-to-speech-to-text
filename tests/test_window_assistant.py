@@ -17,6 +17,10 @@ from src.read_aloud_service import (
     LINK_CONFIRM_LISTEN_SECONDS,
     NOTICE_BROWSER_BACK,
     NOTICE_BROWSER_FORWARD,
+    NOTICE_BROWSER_SCROLL,
+    NOTICE_BROWSER_SELECT_NOT_FOUND,
+    NOTICE_BROWSER_SELECTED,
+    NOTICE_BROWSER_SELECTION_CLEARED,
     NOTICE_NO_BROWSER_LINKS,
     NOTICE_NO_MORE_LINKS,
     NOTICE_NO_SELECTION_LINKS,
@@ -24,6 +28,7 @@ from src.read_aloud_service import (
     PROMPT_CLICK_LINK,
     ReadAloudService,
     is_click_yes,
+    match_spoken_browser_scroll,
 )
 from src.screen_images import ScreenImage, UiaBackend
 from src.voice_listener import (
@@ -47,6 +52,7 @@ from src.window_assistant import (
 )
 from src.window_inspector import (
     BrowserLinksResult,
+    BrowserSelectResult,
     WindowControl,
     WindowImage,
     WindowInspector,
@@ -55,6 +61,7 @@ from src.window_inspector import (
     friendly_app_name,
     is_browser_process,
     is_valid_link_uri,
+    parse_browser_select_instruction,
     spatial_position,
     split_paragraphs,
 )
@@ -1759,6 +1766,335 @@ class TestBrowserLinkNavigator(unittest.TestCase):
         svc_sel.on_skip_backward_pressed()
         svc_sel.on_skip_forward_pressed()
         self.assertEqual(nav_events_sel, [])
+
+    def test_windows_terminal_termcontrol_is_not_read_as_unselectable_label_and_exposes_text(self):
+        # Windows Terminal TermControl is UIA_TEXT (50020) with Name='Windows PowerShell' and
+        # TextPattern holding the real terminal screen text.
+        class FakeTermRange:
+            def __init__(self, txt):
+                self._txt = txt
+
+            def GetText(self, n):
+                return self._txt[:n] if n and n > 0 else self._txt
+
+        class FakeArr:
+            def __init__(self, items):
+                self._items = items
+                self.Length = len(items)
+
+            def GetElement(self, i):
+                return self._items[i]
+
+        class FakeTermTextPattern:
+            def __init__(self, visible_txt):
+                self.DocumentRange = FakeTermRange("old scrollback\n" + visible_txt)
+                self._vis = visible_txt
+
+            def GetVisibleRanges(self):
+                return FakeArr([FakeTermRange(self._vis)])
+
+        win = El(50032, "Windows PowerShell", (0, 0, 1200, 800), hwnd=990)
+        term = El(
+            50020,
+            "Windows PowerShell",
+            (10, 40, 1190, 790),
+            hwnd=990,
+            parent=win,
+            patterns={10014: FakeTermTextPattern("PS C:\\Users\\dev> Get-Service\nStatus   Name\nRunning  AudioSrv")},
+        )
+        win.children = [term]
+
+        uia = FakeUia(term, win)
+        uia.ElementFromPoint = lambda pt: term
+        backend = UiaBackend(client=uia, module=FakeUiaModule)
+        # 1) unselectable_text_at MUST return None (never read 'Windows PowerShell'!)
+        self.assertIsNone(backend.unselectable_text_at(200, 200, cursor_is_ibeam=False))
+
+        # 2) WindowInspector MUST read the actual visible terminal text, not 'Windows PowerShell'
+        insp = WindowInspector(
+            backend=backend,
+            foreground_info=lambda: (990, "CASCADIA_HOSTING_WINDOW_CLASS", "Windows PowerShell", "WindowsTerminal.exe"),
+            window_rect_of=lambda h: (0, 0, 1200, 800),
+            monitors=lambda: [(0, 0, 1920, 1080)],
+        )
+        snap = insp.inspect_focused(include_screenshot=False)
+        self.assertIsNotNone(snap)
+        self.assertTrue(any("Get-Service" in p for p in snap.paragraphs))
+        self.assertFalse(snap.paragraphs == ["Windows PowerShell"])
+
+    def test_browser_voice_scroll_english_and_hebrew(self):
+        # Unit checks on parser
+        self.assertEqual(match_spoken_browser_scroll("scroll down"), ("down", "normal"))
+        self.assertEqual(match_spoken_browser_scroll("scroll up a little"), ("up", "small"))
+        self.assertEqual(match_spoken_browser_scroll("scroll left"), ("left", "normal"))
+        self.assertEqual(match_spoken_browser_scroll("scroll right a lot"), ("right", "large"))
+        self.assertEqual(match_spoken_browser_scroll("גלול למטה"), ("down", "normal"))
+        self.assertEqual(match_spoken_browser_scroll("גלול למעלה קצת"), ("up", "small"))
+        self.assertEqual(match_spoken_browser_scroll("גלול שמאלה"), ("left", "normal"))
+        self.assertEqual(match_spoken_browser_scroll("גלול ימינה הרבה"), ("right", "large"))
+        self.assertEqual(match_spoken_browser_scroll("לראש העמוד"), ("top", "normal"))
+        self.assertEqual(match_spoken_browser_scroll("לתחתית העמוד"), ("bottom", "normal"))
+        self.assertIsNone(match_spoken_browser_scroll("read the first paragraph"))
+
+        # End-to-end in Ctrl+Alt+L when a browser is focused
+        scroll_events = []
+        browser_snap = WindowSnapshot(
+            hwnd=991,
+            process_name="chrome.exe",
+            app_name="Google Chrome",
+            title="Article - Google Chrome",
+            rect=(0, 0, 1200, 900),
+            regions=[WindowRegion(kind="document", position="center", name="Article", rect=(0, 120, 1200, 900))],
+            paragraphs=["Paragraph one."],
+        )
+        replies = [
+            ListenResult("speech", text="scroll down", language="en"),
+            ListenResult("speech", text="scroll up", language="en"),
+            ListenResult("speech", text="scroll left", language="en"),
+            ListenResult("speech", text="scroll right", language="en"),
+            ListenResult("speech", text="גלול למטה", language="he"),
+            ListenResult("speech", text="גלול למעלה", language="he"),
+            ListenResult("speech", text="גלול שמאלה", language="he"),
+            ListenResult("speech", text="גלול ימינה", language="he"),
+            ListenResult("stopped"),
+        ]
+        listener = mock.MagicMock()
+        listener.is_available.return_value = True
+        listener.listen_once.side_effect = lambda stop_event, **kw: replies.pop(0) if replies else ListenResult("stopped")
+        engine = mock.MagicMock()
+        engine.is_speaking.return_value = False
+        engine.is_paused.return_value = False
+        engine.has_hebrew_voice.return_value = True
+        inspector = mock.MagicMock()
+        inspector.inspect_focused.return_value = browser_snap
+        svc = ReadAloudService(
+            engine=engine,
+            capturer=mock.MagicMock(),
+            hotkey_mgr=mock.MagicMock(),
+            feedback_beeps=False,
+            keyboard_language_fn=lambda: "en",
+            window_inspector=inspector,
+            window_assistant=WindowAssistant(local_model_getter=lambda: None),
+            voice_listener=listener,
+            browser_scroll_fn=lambda hwnd, d, amt, rect: scroll_events.append((hwnd, d, amt, rect)) or True,
+        )
+        svc.on_voice_listen_pressed()
+        svc._listen_thread.join(timeout=3.0)
+        self.assertEqual(
+            [(h, d) for h, d, _, _ in scroll_events],
+            [
+                (991, "down"), (991, "up"), (991, "left"), (991, "right"),
+                (991, "down"), (991, "up"), (991, "left"), (991, "right"),
+            ],
+        )
+        self.assertEqual(scroll_events[0][3], (0, 120, 1200, 900))
+        self.assertIn(mock.call(NOTICE_BROWSER_SCROLL["down"]["en"]), engine.say_notice.call_args_list)
+        self.assertIn(mock.call(NOTICE_BROWSER_SCROLL["left"]["he"]), engine.say_notice.call_args_list)
+
+        # Non-browser window (Notepad) must NOT trigger browser scrolling
+        scroll_np = []
+        np_snap = WindowSnapshot(hwnd=992, process_name="notepad.exe", app_name="Notepad", title="a.txt", paragraphs=["Hi."])
+        replies_np = [ListenResult("speech", text="scroll down", language="en"), ListenResult("stopped")]
+        listener_np = mock.MagicMock()
+        listener_np.is_available.return_value = True
+        listener_np.listen_once.side_effect = lambda stop_event, **kw: replies_np.pop(0) if replies_np else ListenResult("stopped")
+        inspector_np = mock.MagicMock()
+        inspector_np.inspect_focused.return_value = np_snap
+        svc_np = ReadAloudService(
+            engine=mock.MagicMock(is_speaking=mock.MagicMock(return_value=False), is_paused=mock.MagicMock(return_value=False)),
+            capturer=mock.MagicMock(),
+            hotkey_mgr=mock.MagicMock(),
+            feedback_beeps=False,
+            keyboard_language_fn=lambda: "en",
+            window_inspector=inspector_np,
+            window_assistant=WindowAssistant(local_model_getter=lambda: None),
+            voice_listener=listener_np,
+            browser_scroll_fn=lambda hwnd, d, amt, rect: scroll_np.append((hwnd, d)) or True,
+        )
+        svc_np.on_voice_listen_pressed()
+        svc_np._listen_thread.join(timeout=3.0)
+        self.assertEqual(scroll_np, [])
+
+    def test_parse_and_select_browser_text_english_and_hebrew(self):
+        # 1) Parser unit tests (English & Hebrew)
+        self.assertEqual(parse_browser_select_instruction("select the text in the main window"), {"mode": "main"})
+        self.assertEqual(parse_browser_select_instruction("בחר את הטקסט בחלון הראשי"), {"mode": "main"})
+        self.assertEqual(parse_browser_select_instruction("סמן את התוכן המרכזי"), {"mode": "main"})
+        self.assertEqual(parse_browser_select_instruction("select all"), {"mode": "all"})
+        self.assertEqual(parse_browser_select_instruction("בחר הכל"), {"mode": "all"})
+        self.assertEqual(parse_browser_select_instruction("select the first paragraph"), {"mode": "paragraph", "start": 1, "end": 1})
+        self.assertEqual(parse_browser_select_instruction("בחר את הפסקה הראשונה"), {"mode": "paragraph", "start": 1, "end": 1})
+        self.assertEqual(parse_browser_select_instruction("סמן את הפיסקה השנייה"), {"mode": "paragraph", "start": 2, "end": 2})
+        self.assertEqual(parse_browser_select_instruction("select paragraphs 1 to 2"), {"mode": "paragraph", "start": 1, "end": 2})
+        self.assertEqual(parse_browser_select_instruction("select the last paragraph"), {"mode": "paragraph", "last_n": 1})
+        self.assertEqual(parse_browser_select_instruction("select the second sentence"), {"mode": "sentence", "start": 2, "end": 2})
+        self.assertEqual(parse_browser_select_instruction("בחר את המשפט הראשון"), {"mode": "sentence", "start": 1, "end": 1})
+        self.assertEqual(parse_browser_select_instruction("select the paragraph about security"), {"mode": "about", "unit": "paragraph", "query": "security"})
+        self.assertEqual(parse_browser_select_instruction("clear selection"), {"mode": "clear"})
+        self.assertEqual(parse_browser_select_instruction("בטל בחירה"), {"mode": "clear"})
+        # Normal reading questions must NOT parse as selection instructions
+        self.assertIsNone(parse_browser_select_instruction("read the first paragraph"))
+        self.assertIsNone(parse_browser_select_instruction("תקריא את הפסקה הראשונה"))
+
+        # 2) WindowInspector.select_browser_text with UIA TextPattern + <main> landmark
+        selected_slices = []
+
+        class SelectableRange:
+            def __init__(self, full_text, start, end):
+                self._full = full_text
+                self.start = start
+                self.end = end
+
+            def GetText(self, n):
+                s = self._full[self.start:self.end]
+                return s[:n] if n and n > 0 else s
+
+            def Clone(self):
+                return SelectableRange(self._full, self.start, self.end)
+
+            def MoveEndpointByRange(self, endpoint, other, target_endpoint):
+                pos = other.start if target_endpoint == 0 else other.end
+                if endpoint == 0:
+                    self.start = pos
+                else:
+                    self.end = pos
+
+            def FindText(self, query, backward, ignore_case):
+                sub = self._full[self.start:self.end]
+                hay = sub.lower() if ignore_case else sub
+                q = query.lower() if ignore_case else query
+                idx = hay.rfind(q) if backward else hay.find(q)
+                if idx < 0:
+                    return None
+                return SelectableRange(self._full, self.start + idx, self.start + idx + len(query))
+
+            def Select(self):
+                selected_slices.append(self._full[self.start:self.end])
+
+            def ScrollIntoView(self, align_top):
+                pass
+
+        full_doc_text = (
+            "Top Nav Home About\n\n"
+            "First main paragraph introduces the system. Second sentence explains goals.\n\n"
+            "Second main paragraph covers security and encryption details.\n\n"
+            "Footer copyright notice"
+        )
+        main_start = full_doc_text.index("First main paragraph")
+        main_end = full_doc_text.index("\n\nFooter")
+
+        class FakeArr:
+            def __init__(self, items):
+                self._items = items
+                self.Length = len(items)
+
+            def GetElement(self, i):
+                return self._items[i]
+
+        main_el = El(50026, "Main", (50, 120, 1100, 750))
+
+        class SelectableTP:
+            def __init__(self):
+                self.DocumentRange = SelectableRange(full_doc_text, 0, len(full_doc_text))
+
+            def RangeFromChild(self, el):
+                if el is main_el:
+                    return SelectableRange(full_doc_text, main_start, main_end)
+                return None
+
+        win = El(50032, "Guide - Google Chrome", (0, 0, 1200, 900), hwnd=993)
+        doc = El(50030, "Guide", (0, 100, 1200, 900), hwnd=993, parent=win, patterns={10014: SelectableTP()})
+        doc.children = [main_el]
+        win.children = [doc]
+
+        def doc_findall(scope, cond):
+            if cond == 80002 or cond == (30157, 80002):
+                return FakeArr([main_el])
+            return FakeArr([])
+
+        doc.FindAll = doc_findall
+        uia = FakeUia(doc, win)
+        insp = WindowInspector(
+            backend=UiaBackend(client=uia, module=FakeUiaModule),
+            foreground_info=lambda: (993, "Chrome_WidgetWin_1", "Guide - Google Chrome", "chrome.exe"),
+            window_rect_of=lambda h: (0, 0, 1200, 900),
+        )
+
+        # Select text in main window -> selects ONLY main landmark (not nav/footer!)
+        r_main = insp.select_browser_text(993, "select the text in the main window")
+        self.assertTrue(r_main.ok)
+        self.assertIn("First main paragraph", selected_slices[-1])
+        self.assertNotIn("Top Nav", selected_slices[-1])
+        self.assertNotIn("Footer", selected_slices[-1])
+
+        # Select first paragraph in Hebrew
+        r_p1 = insp.select_browser_text(993, "בחר את הפסקה הראשונה")
+        self.assertTrue(r_p1.ok)
+        self.assertEqual(selected_slices[-1], "First main paragraph introduces the system. Second sentence explains goals.")
+
+        # Select paragraph about security
+        r_sec = insp.select_browser_text(993, "select the paragraph about security")
+        self.assertTrue(r_sec.ok)
+        self.assertEqual(selected_slices[-1], "Second main paragraph covers security and encryption details.")
+
+        # Clear selection
+        r_clr = insp.select_browser_text(993, "בטל בחירה")
+        self.assertTrue(r_clr.ok)
+        self.assertEqual(r_clr.reason, "cleared")
+        self.assertEqual(selected_slices[-1], "")
+
+        # 3) End-to-end in Ctrl+Alt+L for browser selection (EN + HE)
+        sel_calls = []
+        browser_snap = WindowSnapshot(
+            hwnd=993, process_name="chrome.exe", app_name="Google Chrome",
+            title="Guide - Google Chrome", paragraphs=["First main paragraph."],
+        )
+        replies = [
+            ListenResult("speech", text="select the first paragraph", language="en"),
+            ListenResult("speech", text="בחר את הטקסט בחלון הראשי", language="he"),
+            ListenResult("speech", text="clear selection", language="en"),
+            ListenResult("stopped"),
+        ]
+        listener = mock.MagicMock()
+        listener.is_available.return_value = True
+        listener.listen_once.side_effect = lambda stop_event, **kw: replies.pop(0) if replies else ListenResult("stopped")
+        engine = mock.MagicMock()
+        engine.is_speaking.return_value = False
+        engine.is_paused.return_value = False
+        engine.has_hebrew_voice.return_value = True
+        insp_mock = mock.MagicMock()
+        insp_mock.inspect_focused.return_value = browser_snap
+
+        def fake_select(hwnd, instr):
+            sel_calls.append((hwnd, instr))
+            if "clear" in instr:
+                return BrowserSelectResult(ok=True, selected_text="", reason="cleared")
+            return BrowserSelectResult(ok=True, selected_text="First main paragraph.", reason="ok")
+
+        svc = ReadAloudService(
+            engine=engine,
+            capturer=mock.MagicMock(),
+            hotkey_mgr=mock.MagicMock(),
+            feedback_beeps=False,
+            keyboard_language_fn=lambda: "en",
+            window_inspector=insp_mock,
+            window_assistant=WindowAssistant(local_model_getter=lambda: None),
+            voice_listener=listener,
+            browser_select_fn=fake_select,
+        )
+        svc.on_voice_listen_pressed()
+        svc._listen_thread.join(timeout=3.0)
+        self.assertEqual(
+            sel_calls,
+            [
+                (993, "select the first paragraph"),
+                (993, "בחר את הטקסט בחלון הראשי"),
+                (993, "clear selection"),
+            ],
+        )
+        self.assertIn(mock.call(NOTICE_BROWSER_SELECTED["en"]), engine.say_notice.call_args_list)
+        self.assertIn(mock.call(NOTICE_BROWSER_SELECTED["he"]), engine.say_notice.call_args_list)
+        self.assertIn(mock.call(NOTICE_BROWSER_SELECTION_CLEARED["en"]), engine.say_notice.call_args_list)
 
 
 class TestVoiceComponentManifest(unittest.TestCase):

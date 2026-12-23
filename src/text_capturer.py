@@ -144,7 +144,8 @@ OTHER_TERMINAL_CLASSES = {
 }
 # ...and by process name (lower-case, without .exe).
 TERMINAL_PROCESSES = {
-    "windowsterminal", "openconsole", "conhost", "mintty", "conemu", "conemu64", "wezterm-gui",
+    "windowsterminal", "openconsole", "conhost", "powershell", "pwsh", "cmd",
+    "mintty", "conemu", "conemu64", "wezterm-gui",
     "alacritty", "tabby", "hyper", "putty", "kitty", "rio", "warp",
 }
 VSCODE_PROCESSES = {"code", "code - insiders", "codium", "vscodium", "cursor", "windsurf", "positron"}
@@ -156,7 +157,9 @@ AGENT_APP_PROCESSES = {"claude"}  # Claude desktop (Electron); Ctrl+Insert copie
 
 COPY_STRATEGIES = {
     HOST_GUI: (COPY_CTRL_C,),
-    HOST_TERMINAL: (COPY_CTRL_INSERT,),
+    # Ctrl+Insert works in classic conhost/mintty; Ctrl+Shift+C is the default copy shortcut in
+    # Windows Terminal / PowerShell and modern terminals. Bare Ctrl+C is NEVER sent to a terminal.
+    HOST_TERMINAL: (COPY_CTRL_INSERT, COPY_CTRL_SHIFT_C),
     # One window, editor or integrated terminal: Ctrl+Insert copies in the editor; if nothing
     # was copied the focus is probably the terminal, whose copy key is Ctrl+Shift+C.
     HOST_VSCODE: (COPY_CTRL_INSERT, COPY_CTRL_SHIFT_C),
@@ -209,14 +212,91 @@ def windows_terminal_copy_on_select(settings_paths: Optional[List[str]] = None) 
     return False
 
 
+def read_uia_terminal_selection(hwnd: int) -> str:
+    """Read the currently highlighted text in a terminal window (Windows Terminal TermControl,
+    classic PowerShell / conhost Text Area) directly via Windows UI Automation TextPattern.
+    Never sends keystrokes and never touches the clipboard. Returns '' if unavailable or empty."""
+    if not hwnd or hwnd <= 1:
+        return ""
+    try:
+        from src.screen_images import UIA_TEXT_PATTERN, UiaBackend, comtypes_available, per_monitor_dpi
+    except Exception:
+        return ""
+    if not comtypes_available():
+        return ""
+    try:
+        with per_monitor_dpi():
+            backend = UiaBackend()
+            uia, UIA = backend._client()
+
+            def selection_of(el) -> str:
+                tp = backend._text_pattern(el, UIA)
+                if tp is None:
+                    return ""
+                try:
+                    sels = tp.GetSelection()
+                    n = int(getattr(sels, "Length", 0) or 0)
+                    parts = []
+                    for i in range(n):
+                        txt = sels.GetElement(i).GetText(-1) or ""
+                        if txt.strip():
+                            parts.append(txt)
+                    return "\n".join(parts)
+                except Exception:
+                    return ""
+
+            # 1) Focused element and immediate ancestors (fast path for active TermControl tab)
+            try:
+                cur = uia.GetFocusedElement()
+            except Exception:
+                cur = None
+            walker = uia.RawViewWalker
+            for _ in range(8):
+                if not cur:
+                    break
+                txt = selection_of(cur)
+                if txt.strip():
+                    if backend._native_root(cur, uia) == hwnd:
+                        return txt
+                    break
+                try:
+                    cur = walker.GetParentElement(cur)
+                except Exception:
+                    break
+
+            # 2) Any TextPattern-capable control inside hwnd (Windows Terminal TermControl is
+            #    UIA_TEXT / 50020 with UIA_IsTextPatternAvailablePropertyId = 30040)
+            top = uia.ElementFromHandle(hwnd)
+            if not top:
+                return ""
+            UIA_IS_TEXT_PATTERN_AVAILABLE_PROP = 30040
+            cond = uia.CreatePropertyCondition(UIA_IS_TEXT_PATTERN_AVAILABLE_PROP, True)
+            found = top.FindAll(UIA.TreeScope_Descendants, cond)
+            count = int(getattr(found, "Length", 0) or 0)
+            for i in range(min(count, 20)):
+                el = found.GetElement(i)
+                try:
+                    if bool(el.CurrentIsOffscreen):
+                        continue
+                except Exception:
+                    pass
+                txt = selection_of(el)
+                if txt.strip():
+                    return txt
+    except Exception as e:
+        logging.debug(f"UIA terminal selection read failed: {e!r}")
+    return ""
+
+
 class TextCapturer:
     """Safely captures highlighted text across standard GUI apps and terminal windows
     while preserving and restoring the user's prior clipboard content.
     """
 
-    def __init__(self, clipboard_api: Any = None, capture_images: bool = True):
+    def __init__(self, clipboard_api: Any = None, capture_images: bool = True, uia_selection_fn: Any = None):
         self._user32 = ctypes.windll.user32
         self._clipboard = clipboard_api if clipboard_api is not None else Win32ClipboardAPI()
+        self._uia_selection_fn = uia_selection_fn if uia_selection_fn is not None else read_uia_terminal_selection
         self.last_capture_issue: Optional[str] = None
         self.last_host: str = HOST_GUI
         # Images of the most recent get_selected_text() copy (src.clipboard_images parts), or
@@ -557,10 +637,10 @@ class TextCapturer:
         return any(c.isalnum() for c in text)
 
     def release_hotkey_keys(self) -> None:
-        """Release the physically held hotkey keys (Ctrl, Alt, Shift, R, T) before sending our
-        own keys, so the target app sees a clean copy shortcut."""
+        """Release the physically held hotkey keys (Ctrl, Alt, Shift, R, T, including Left/Right
+        modifier VKs checked by WinUI / Windows Terminal) before sending our own keys."""
         KEYEVENTF_KEYUP = 0x0002
-        for vk in (0x52, 0x54, 0x12, 0x10, 0x11):  # R, T, Alt, Shift, Ctrl
+        for vk in (0x52, 0x54, 0xA4, 0xA5, 0x12, 0xA0, 0xA1, 0x10, 0xA2, 0xA3, 0x11):
             self._user32.keybd_event(vk, 0, KEYEVENTF_KEYUP, 0)
         time.sleep(0.02)
 
@@ -622,6 +702,17 @@ class TextCapturer:
         is_terminal = self.is_terminal_class(class_name)  # Hebrew visual-order fix applies
         combos = COPY_STRATEGIES[host]
         logging.debug(f"Capture: window class={class_name!r} process={process_name!r} host={host} keys={combos}")
+
+        # For terminals (Windows Terminal / PowerShell / conhost), read active selection directly
+        # via UIA TextPattern first: zero keystrokes, zero clipboard churn, immune to held Alt.
+        if host == HOST_TERMINAL and hwnd and callable(self._uia_selection_fn):
+            try:
+                uia_sel = self.clean_text(self._uia_selection_fn(hwnd))
+            except Exception:
+                uia_sel = ""
+            if self.has_speakable_content(uia_sel):
+                logging.info(f"Captured terminal selection directly via UIA ({len(uia_sel)} chars).")
+                return self.normalize_terminal_text(uia_sel, is_terminal=is_terminal)
 
         # Set sentinel marker so we can distinguish freshly copied text from pre-existing
         self.set_clipboard_text(CLIPBOARD_SENTINEL)

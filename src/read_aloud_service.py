@@ -112,6 +112,26 @@ NOTICE_BROWSER_FORWARD = {
     LANG_EN: "Going forward.",
     LANG_HE: "מתקדם קדימה.",
 }
+NOTICE_BROWSER_SCROLL = {
+    "down": {LANG_EN: "Scrolled down.", LANG_HE: "נגלל למטה."},
+    "up": {LANG_EN: "Scrolled up.", LANG_HE: "נגלל למעלה."},
+    "left": {LANG_EN: "Scrolled left.", LANG_HE: "נגלל שמאלה."},
+    "right": {LANG_EN: "Scrolled right.", LANG_HE: "נגלל ימינה."},
+    "top": {LANG_EN: "Scrolled to top.", LANG_HE: "נגלל לראש העמוד."},
+    "bottom": {LANG_EN: "Scrolled to bottom.", LANG_HE: "נגלל לתחתית העמוד."},
+}
+NOTICE_BROWSER_SELECTED = {
+    LANG_EN: "Text selected.",
+    LANG_HE: "הטקסט נבחר.",
+}
+NOTICE_BROWSER_SELECTION_CLEARED = {
+    LANG_EN: "Selection cleared.",
+    LANG_HE: "הבחירה בוטלה.",
+}
+NOTICE_BROWSER_SELECT_NOT_FOUND = {
+    LANG_EN: "Couldn't find that text to select.",
+    LANG_HE: "לא נמצא הטקסט לבחירה.",
+}
 
 _SPOKEN_BROWSER_BACK_RE = re.compile(
     r"^(?:please\s+)?(?:(?:click|go(?:\s+to)?)\s+)?(?:back(?:\s+page)?|previous\s+page|go\s+back|achora|akhora|ahora)(?:\s+please)?$|"
@@ -141,6 +161,159 @@ def match_spoken_browser_nav(text: str) -> Optional[str]:
     if _SPOKEN_BROWSER_FORWARD_RE.match(cleaned):
         return "forward"
     return None
+
+
+_SCROLL_SMALL_RE = re.compile(r"\b(?:a\s+little|a\s+bit|slightly|little|bit)\b|(?:קצת|מעט)", re.I)
+_SCROLL_LARGE_RE = re.compile(
+    r"\b(?:a\s+lot|more|much|far|page|full\s+page|screen)\b|(?:הרבה|עוד|מאוד|עמוד|דף)",
+    re.I,
+)
+_SPOKEN_BROWSER_SCROLL_PATTERNS = (
+    (
+        "top",
+        re.compile(
+            r"^(?:(?:please|can\s+you)\s+)?(?:(?:scroll|go|jump|move)\s+(?:all\s+the\s+way\s+)?to\s+(?:the\s+)?top(?:\s+of\s+(?:the\s+)?page)?|top\s+of\s+(?:the\s+)?page)(?:\s+please)?$|"
+            r"^(?:בבקשה\s+)?(?:(?:גלול|תגלול|לגלול|גלילה|עלה|תעלה|חזור|תחזור)\s+)?(?:לראש\s+ה?(?:עמוד|דף)|לתחילת\s+ה?(?:עמוד|דף)|להתחלת\s+ה?(?:עמוד|דף)|להתחלה)(?:\s+בבקשה)?$",
+            re.I,
+        ),
+    ),
+    (
+        "bottom",
+        re.compile(
+            r"^(?:(?:please|can\s+you)\s+)?(?:(?:scroll|go|jump|move)\s+(?:all\s+the\s+way\s+)?to\s+(?:the\s+)?bottom(?:\s+of\s+(?:the\s+)?page)?|bottom\s+of\s+(?:the\s+)?page)(?:\s+please)?$|"
+            r"^(?:בבקשה\s+)?(?:(?:גלול|תגלול|לגלול|גלילה|רד|תרד|לך|תלך)\s+)?(?:לתחתית\s+ה?(?:עמוד|דף)|לסוף\s+ה?(?:עמוד|דף)|לסוף)(?:\s+בבקשה)?$",
+            re.I,
+        ),
+    ),
+    (
+        "down",
+        re.compile(
+            r"^(?:(?:please|can\s+you)\s+)?(?:(?:scroll|move|go)\s+(?:the\s+page\s+)?down|page\s+down|down)(?:\s+(?:a\s+little|a\s+bit|slightly|more|a\s+lot|one\s+page|a\s+page))?(?:\s+please)?$|"
+            r"^(?:בבקשה\s+)?(?:(?:גלול|תגלול|לגלול|גלילה|רד|תרד|המשך)\s+(?:קצת\s+|מעט\s+|עוד\s+|הרבה\s+)?למטה|(?:רד|תרד)|(?:עמוד|דף)\s+למטה|למטה)(?:\s+(?:קצת|מעט|עוד|הרבה))?(?:\s+בבקשה)?$",
+            re.I,
+        ),
+    ),
+    (
+        "up",
+        re.compile(
+            r"^(?:(?:please|can\s+you)\s+)?(?:(?:scroll|move|go)\s+(?:the\s+page\s+)?up|page\s+up|up)(?:\s+(?:a\s+little|a\s+bit|slightly|more|a\s+lot|one\s+page|a\s+page))?(?:\s+please)?$|"
+            r"^(?:בבקשה\s+)?(?:(?:גלול|תגלול|לגלול|גלילה|עלה|תעלה)\s+(?:קצת\s+|מעט\s+|עוד\s+|הרבה\s+)?למעלה|(?:עלה|תעלה)|(?:עמוד|דף)\s+למעלה|למעלה)(?:\s+(?:קצת|מעט|עוד|הרבה))?(?:\s+בבקשה)?$",
+            re.I,
+        ),
+    ),
+    (
+        "left",
+        re.compile(
+            r"^(?:(?:please|can\s+you)\s+)?(?:(?:scroll|move|go)\s+(?:the\s+page\s+)?(?:to\s+the\s+)?left|left)(?:\s+(?:a\s+little|a\s+bit|slightly|more|a\s+lot))?(?:\s+please)?$|"
+            r"^(?:בבקשה\s+)?(?:(?:גלול|תגלול|לגלול|גלילה|זוז|תזוז|לך|תלך)\s+(?:קצת\s+|מעט\s+|עוד\s+|הרבה\s+)?(?:שמאלה|לשמאל)|שמאלה|לשמאל)(?:\s+(?:קצת|מעט|עוד|הרבה))?(?:\s+בבקשה)?$",
+            re.I,
+        ),
+    ),
+    (
+        "right",
+        re.compile(
+            r"^(?:(?:please|can\s+you)\s+)?(?:(?:scroll|move|go)\s+(?:the\s+page\s+)?(?:to\s+the\s+)?right|right)(?:\s+(?:a\s+little|a\s+bit|slightly|more|a\s+lot))?(?:\s+please)?$|"
+            r"^(?:בבקשה\s+)?(?:(?:גלול|תגלול|לגלול|גלילה|זוז|תזוז|לך|תלך)\s+(?:קצת\s+|מעט\s+|עוד\s+|הרבה\s+)?(?:ימינה|לימין)|ימינה|לימין)(?:\s+(?:קצת|מעט|עוד|הרבה))?(?:\s+בבקשה)?$",
+            re.I,
+        ),
+    ),
+)
+
+
+def match_spoken_browser_scroll(text: str) -> Optional[tuple]:
+    """Return ``(direction, amount)`` where ``direction`` is in
+    ``('down', 'up', 'left', 'right', 'top', 'bottom')`` and ``amount`` is in
+    ``('small', 'normal', 'large')`` for English or Hebrew scroll instructions, else ``None``."""
+    if not text:
+        return None
+    cleaned = re.sub(r"[\u0591-\u05c7\u200e\u200f\u202a-\u202e\ufeff]", "", text)
+    cleaned = re.sub(r"[.,!?;:\"'״׳…\-]+", " ", cleaned)
+    cleaned = " ".join(cleaned.split()).strip()
+    if not cleaned:
+        return None
+    for direction, pattern in _SPOKEN_BROWSER_SCROLL_PATTERNS:
+        if pattern.match(cleaned):
+            if direction in ("top", "bottom"):
+                amount = "normal"
+            elif _SCROLL_SMALL_RE.search(cleaned):
+                amount = "small"
+            elif _SCROLL_LARGE_RE.search(cleaned):
+                amount = "large"
+            else:
+                amount = "normal"
+            return direction, amount
+    return None
+
+
+def _default_browser_scroll(
+    hwnd: int,
+    direction: str,
+    amount: str = "normal",
+    doc_rect: Optional[tuple] = None,
+) -> bool:
+    """Scroll browser window ``hwnd`` vertically or horizontally (down/up/left/right/top/bottom)
+    using per-monitor-v2 DPI-aware mouse wheel events at the center of the web document viewport,
+    preserving the user's cursor position."""
+    import ctypes
+    import ctypes.wintypes as wt
+    from src.screen_images import per_monitor_dpi, window_rect
+
+    MOUSEEVENTF_WHEEL = 0x0800
+    MOUSEEVENTF_HWHEEL = 0x1000
+    WHEEL_DELTA = 120
+    notches_map = {"small": 2, "normal": 5, "large": 10}
+    notches = notches_map.get(amount, 5)
+
+    try:
+        with per_monitor_dpi():
+            user32 = ctypes.windll.user32
+            rect = doc_rect
+            if not rect or len(rect) != 4 or (rect[2] - rect[0]) < 80 or (rect[3] - rect[1]) < 80:
+                rect = window_rect(hwnd) if hwnd else None
+            if not rect or len(rect) != 4 or (rect[2] - rect[0]) <= 0 or (rect[3] - rect[1]) <= 0:
+                return False
+            cx = (rect[0] + rect[2]) // 2
+            cy = (rect[1] + rect[3]) // 2
+            if hwnd:
+                try:
+                    if user32.GetForegroundWindow() != hwnd:
+                        user32.SetForegroundWindow(hwnd)
+                        time.sleep(0.04)
+                except Exception:
+                    pass
+            old_pt = wt.POINT()
+            have_old = bool(user32.GetCursorPos(ctypes.byref(old_pt)))
+            try:
+                user32.SetCursorPos(int(cx), int(cy))
+                time.sleep(0.02)
+                if direction in ("top", "bottom"):
+                    sign = 1 if direction == "top" else -1
+                    step = ctypes.c_uint32(sign * WHEEL_DELTA * 8).value
+                    for _ in range(5):
+                        user32.mouse_event(MOUSEEVENTF_WHEEL, 0, 0, step, 0)
+                        time.sleep(0.015)
+                elif direction in ("up", "down"):
+                    sign = 1 if direction == "up" else -1
+                    delta = ctypes.c_uint32(sign * WHEEL_DELTA * notches).value
+                    user32.mouse_event(MOUSEEVENTF_WHEEL, 0, 0, delta, 0)
+                elif direction in ("left", "right"):
+                    # Win32 MOUSEEVENTF_HWHEEL: positive scrolls right, negative scrolls left.
+                    sign = 1 if direction == "right" else -1
+                    delta = ctypes.c_uint32(sign * WHEEL_DELTA * notches).value
+                    user32.mouse_event(MOUSEEVENTF_HWHEEL, 0, 0, delta, 0)
+                else:
+                    return False
+            finally:
+                if have_old:
+                    try:
+                        user32.SetCursorPos(int(old_pt.x), int(old_pt.y))
+                    except Exception:
+                        pass
+        logging.info(f"Browser scroll ({direction}, amount={amount}) executed at ({cx}, {cy}) on hwnd={hwnd}.")
+        return True
+    except Exception as e:
+        logging.error(f"Browser scroll ({direction}) failed: {e!r}")
+        return False
 
 
 def _default_browser_navigate(hwnd: int, direction: str) -> bool:
@@ -296,6 +469,8 @@ class ReadAloudService:
         link_confirm_timeout_s: float = LINK_CONFIRM_LISTEN_SECONDS,
         doc_clear_delay: float = 1.0,
         browser_nav_fn: Optional[Callable[[int, str], bool]] = None,
+        browser_scroll_fn: Optional[Callable[..., bool]] = None,
+        browser_select_fn: Optional[Callable[[int, str], object]] = None,
     ):
         self.engine = engine or SpeechEngine()
         self.capturer = capturer or TextCapturer()
@@ -318,6 +493,8 @@ class ReadAloudService:
         self._voice_answer_cancel: Optional[threading.Event] = None
         self._click_link_fn = click_link_fn or _default_click_window_control
         self._browser_nav_fn = browser_nav_fn or _default_browser_navigate
+        self._browser_scroll_fn = browser_scroll_fn or _default_browser_scroll
+        self._browser_select_fn = browser_select_fn
         self._link_confirm_timeout_s = link_confirm_timeout_s
         self._doc_clear_delay = doc_clear_delay
         self._doc_lock = threading.Lock()
@@ -1390,37 +1567,91 @@ class ReadAloudService:
                         self.engine.stop()
                         continue
 
-                    from src.window_inspector import is_browser_process
+                    from src.window_inspector import is_browser_process, parse_browser_select_instruction
 
-                    browser_dir = match_spoken_browser_nav(spoken_q)
-                    if browser_dir is not None:
+                    def _ensure_fresh_snapshot():
                         if not refreshed_for_utterance[0]:
                             try:
                                 fresh = self.window_inspector.inspect_focused(include_screenshot=True)
                                 if fresh is not None and fresh.has_content():
                                     snapshot_box[0] = fresh
                                     self._last_window_snapshot = fresh
+                                    refreshed_for_utterance[0] = True
                             except Exception:
                                 pass
-                        snap_now = snapshot_box[0]
+                        return snapshot_box[0]
+
+                    def _spoken_notice_lang() -> str:
+                        spoken_is_he = any("\u0590" <= ch <= "\u05ff" for ch in spoken_q)
+                        kb_now = norm_lang(self._keyboard_language())
+                        return self._notice_lang(
+                            LANG_HE if (kb_now == LANG_HE or spoken_is_he) else (res.language or lang)
+                        )
+
+                    def _settle_after_notice() -> None:
+                        if supports_barge_in:
+                            if isinstance(self.engine, SpeechEngine):
+                                stop_event.wait(0.25)
+                        else:
+                            self._wait_speech_finish(stop_event)
+
+                    browser_dir = match_spoken_browser_nav(spoken_q)
+                    if browser_dir is not None:
+                        snap_now = _ensure_fresh_snapshot()
                         if snap_now is not None and is_browser_process(getattr(snap_now, "process_name", "")):
                             cue_stop()
-                            spoken_is_he = any("\u0590" <= ch <= "\u05ff" for ch in spoken_q)
-                            kb_now = norm_lang(self._keyboard_language())
-                            nav_lang = self._notice_lang(
-                                LANG_HE if (kb_now == LANG_HE or spoken_is_he) else (res.language or lang)
-                            )
+                            nav_lang = _spoken_notice_lang()
                             logging.info(f"Ctrl+Alt+L: browser voice command ({spoken_q!r}) -> go {browser_dir}.")
                             self._browser_nav_fn(snap_now.hwnd, browser_dir)
                             if self._window_assistant is not None and hasattr(self._window_assistant, "reset_session"):
                                 self._window_assistant.reset_session()
                             notice = NOTICE_BROWSER_BACK[nav_lang] if browser_dir == "back" else NOTICE_BROWSER_FORWARD[nav_lang]
                             self.engine.say_notice(notice)
-                            if supports_barge_in:
-                                if isinstance(self.engine, SpeechEngine):
-                                    stop_event.wait(0.25)
+                            _settle_after_notice()
+                            continue
+
+                    scroll_cmd = match_spoken_browser_scroll(spoken_q)
+                    if scroll_cmd is not None:
+                        snap_now = _ensure_fresh_snapshot()
+                        if snap_now is not None and is_browser_process(getattr(snap_now, "process_name", "")):
+                            cue_stop()
+                            scroll_dir, scroll_amount = scroll_cmd
+                            scroll_lang = _spoken_notice_lang()
+                            doc_regs = [r for r in getattr(snap_now, "regions", []) if getattr(r, "kind", "") == "document"]
+                            doc_rect = (
+                                max(doc_regs, key=lambda r: max(0, r.rect[2] - r.rect[0]) * max(0, r.rect[3] - r.rect[1])).rect
+                                if doc_regs
+                                else getattr(snap_now, "rect", None)
+                            )
+                            logging.info(
+                                f"Ctrl+Alt+L: browser voice scroll ({spoken_q!r}) -> {scroll_dir} ({scroll_amount})."
+                            )
+                            self._browser_scroll_fn(snap_now.hwnd, scroll_dir, scroll_amount, doc_rect)
+                            if self._window_assistant is not None and hasattr(self._window_assistant, "reset_session"):
+                                self._window_assistant.reset_session()
+                            self.engine.say_notice(NOTICE_BROWSER_SCROLL[scroll_dir][scroll_lang])
+                            _settle_after_notice()
+                            continue
+
+                    select_spec = parse_browser_select_instruction(spoken_q)
+                    if select_spec is not None:
+                        snap_now = _ensure_fresh_snapshot()
+                        if snap_now is not None and is_browser_process(getattr(snap_now, "process_name", "")):
+                            cue_stop()
+                            sel_lang = _spoken_notice_lang()
+                            logging.info(
+                                f"Ctrl+Alt+L: browser voice text selection ({spoken_q!r}) -> {select_spec}."
+                            )
+                            select_fn = self._browser_select_fn or getattr(self.window_inspector, "select_browser_text", None)
+                            sel_res = select_fn(snap_now.hwnd, spoken_q) if callable(select_fn) else None
+                            if sel_res is not None and getattr(sel_res, "ok", False):
+                                if getattr(sel_res, "reason", "") == "cleared":
+                                    self.engine.say_notice(NOTICE_BROWSER_SELECTION_CLEARED[sel_lang])
+                                else:
+                                    self.engine.say_notice(NOTICE_BROWSER_SELECTED[sel_lang])
                             else:
-                                self._wait_speech_finish(stop_event)
+                                self.engine.say_notice(NOTICE_BROWSER_SELECT_NOT_FOUND[sel_lang])
+                            _settle_after_notice()
                             continue
 
                     reply_lang = norm_lang(self._keyboard_language()) or res.language or lang

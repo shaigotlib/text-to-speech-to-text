@@ -61,9 +61,13 @@ UIA_SPLIT_BUTTON = 50031
 UIA_TABLE = 50036
 UIA_INVOKE_PATTERN = 10000
 UIA_VALUE_PATTERN = 10002
+UIA_SCROLL_PATTERN = 10004
 UIA_TOGGLE_PATTERN = 10015
 UIA_LEGACY_IACCESSIBLE_PATTERN = 10018
 UIA_CONTROL_TYPE_PROP = 30003
+UIA_LOCALIZED_CONTROL_TYPE_PROP = 30004
+UIA_LANDMARK_TYPE_PROP = 30157
+UIA_MAIN_LANDMARK_TYPE = 80002
 UIA_TREE_SCOPE_SUBTREE = 4
 
 # MSAA / LegacyIAccessible state flags used by browsers to mark visually hidden elements
@@ -322,6 +326,281 @@ class BrowserLinksResult:
     links: List[WindowControl] = field(default_factory=list)
     from_selection: bool = False
     from_pointer: bool = False
+
+
+@dataclass
+class BrowserSelectResult:
+    """Result of selecting text inside the focused browser window via voice (Ctrl+Alt+L)."""
+
+    ok: bool
+    selected_text: str = ""
+    reason: str = ""  # "ok", "cleared", "not_browser", "no_document", "not_found"
+
+
+_ORDINALS_EN = {
+    "first": 1, "1st": 1, "one": 1, "1": 1,
+    "second": 2, "2nd": 2, "two": 2, "2": 2,
+    "third": 3, "3rd": 3, "three": 3, "3": 3,
+    "fourth": 4, "4th": 4, "four": 4, "4": 4,
+    "fifth": 5, "5th": 5, "five": 5, "5": 5,
+    "sixth": 6, "6th": 6, "six": 6, "6": 6,
+    "seventh": 7, "7th": 7, "seven": 7, "7": 7,
+    "eighth": 8, "8th": 8, "eight": 8, "8": 8,
+    "ninth": 9, "9th": 9, "nine": 9, "9": 9,
+    "tenth": 10, "10th": 10, "ten": 10, "10": 10,
+}
+_ORDINALS_HE = {
+    "ראשון": 1, "ראשונה": 1, "הראשון": 1, "הראשונה": 1, "אחד": 1, "אחת": 1,
+    "שני": 2, "שנייה": 2, "שניה": 2, "השני": 2, "השנייה": 2, "השניה": 2, "שניים": 2, "שתיים": 2, "שני": 2, "שתי": 2,
+    "שלישי": 3, "שלישית": 3, "השלישי": 3, "השלישית": 3, "שלושה": 3, "שלוש": 3, "שלושת": 3,
+    "רביעי": 4, "רביעית": 4, "הרביעי": 4, "הרביעית": 4, "ארבעה": 4, "ארבע": 4, "ארבעת": 4,
+    "חמישי": 5, "חמישית": 5, "החמישי": 5, "החמישית": 5, "חמישה": 5, "חמש": 5, "חמשת": 5,
+    "שישי": 6, "שישית": 6, "השישי": 6, "השישית": 6, "שישה": 6, "שש": 6, "ששת": 6,
+    "שביעי": 7, "שביעית": 7, "השביעי": 7, "השביעית": 7, "שבעה": 7, "שבע": 7, "שבעת": 7,
+    "שמיני": 8, "שמינית": 8, "השמיני": 8, "השמינית": 8, "שמונה": 8, "שמונת": 8,
+    "תשיעי": 9, "תשיעית": 9, "התשיעי": 9, "התשיעית": 9, "תשעה": 9, "תשע": 9, "תשעת": 9,
+    "עשירי": 10, "עשירית": 10, "העשירי": 10, "העשירית": 10, "עשרה": 10, "עשר": 10, "עשרת": 10,
+}
+
+
+def _parse_num_token(tok: str) -> Optional[int]:
+    t = (tok or "").strip().lower()
+    if not t:
+        return None
+    if t.isdigit():
+        n = int(t)
+        return n if n >= 1 else None
+    if t in _ORDINALS_EN:
+        return _ORDINALS_EN[t]
+    if t in _ORDINALS_HE:
+        return _ORDINALS_HE[t]
+    if t.startswith("ה") and t[1:] in _ORDINALS_HE:
+        return _ORDINALS_HE[t[1:]]
+    return None
+
+
+def _clean_voice_cmd(text: str) -> str:
+    s = re.sub(r"[\u0591-\u05c7\u200e\u200f\u202a-\u202e\ufeff]", "", text or "")
+    s = re.sub(r"[.,!?;:…]+", " ", s)
+    return " ".join(s.split()).strip()
+
+
+_CLEAR_SEL_RE = re.compile(
+    r"^(?:please\s+)?(?:deselect|unselect|(?:clear|cancel|remove)\s+(?:the\s+)?selection)(?:\s+please)?$|"
+    r"^(?:בבקשה\s+)?(?:בטל|תבטל|נקה|תנקה|הסר)\s+(?:את\s+)?ה?(?:בחירה|סימון)(?:\s+בבקשה)?$",
+    re.I,
+)
+_SELECT_LEAD_RE = re.compile(
+    r"^(?:(?:please|can\s+you(?:\s+please)?|could\s+you(?:\s+please)?)\s+)?"
+    r"(?:select|highlight|mark)\s+(.+?)(?:\s+please)?$|"
+    r"^(?:(?:בבקשה|אפשר(?:\s+בבקשה)?)\s+)?"
+    r"(?:בחר|תבחר|לבחור|סמן|תסמן|לסמן)\s+(?:לי\s+)?(?:את\s+)?(.+?)(?:\s+בבקשה)?$",
+    re.I,
+)
+
+
+def parse_browser_select_instruction(text: str) -> Optional[dict]:
+    """Parse an English or Hebrew spoken browser text-selection command into a structured spec,
+    or return ``None`` if ``text`` is not a text-selection instruction."""
+    cleaned = _clean_voice_cmd(text)
+    if not cleaned:
+        return None
+    if _CLEAR_SEL_RE.match(cleaned):
+        return {"mode": "clear"}
+    m = _SELECT_LEAD_RE.match(cleaned)
+    if not m:
+        return None
+    target = (m.group(1) or m.group(2) or "").strip()
+    target = target.strip("\"'״׳").strip()
+    if not target:
+        return None
+    low = target.lower()
+
+    # 1) Main window / main content / main text / article
+    if re.match(
+        r"^(?:all\s+)?(?:the\s+)?(?:text|content)\s+(?:in|of|from)\s+(?:the\s+)?(?:main|center|central)\s+(?:window|area|pane|section|content|body|page)$|"
+        r"^(?:the\s+)?(?:main|center|central)\s+(?:window\s+)?(?:text|content|body|article|section|area)$|"
+        r"^(?:the\s+)?(?:main\s+window|article(?:\s+text)?)$|"
+        r"^(?:כל\s+)?ה?(?:טקסט|תוכן)\s+(?:ש?ב|של\s+ה?)חלון\s+ה?(?:ראשי|מרכזי)$|"
+        r"^(?:כל\s+)?ה?(?:טקסט|תוכן)\s+ה?(?:ראשי|מרכזי)$|"
+        r"^ה?(?:חלון\s+ה?(?:ראשי|מרכזי)|מאמר)$",
+        low,
+    ):
+        return {"mode": "main"}
+
+    # 2) All text / whole page / everything
+    if re.match(
+        r"^(?:all(?:\s+(?:the\s+)?(?:text|content|page|document|window))?|everything|(?:the\s+)?(?:whole|entire|full)\s+(?:page|window|document|text|content))$|"
+        r"^(?:הכל|הכול|כל\s+ה?(?:טקסט|עמוד|דף|חלון|תוכן|מסמך))$",
+        low,
+    ):
+        return {"mode": "all"}
+
+    # 3) Visible text currently shown on screen
+    if re.match(
+        r"^(?:all\s+)?(?:the\s+)?(?:currently\s+)?(?:visible|shown|presented|displayed)\s+(?:text|content)$|"
+        r"^(?:the\s+)?text\s+(?:that\s+is\s+)?(?:currently\s+)?(?:visible|shown|presented|on\s+(?:the\s+)?screen)$|"
+        r"^what(?:'s|\s+is)\s+(?:currently\s+)?(?:visible|shown|on\s+(?:the\s+)?screen)$|"
+        r"^ה?טקסט\s+ה?(?:גלוי|מוצג|נראה)(?:\s+על\s+ה?מסך)?$|"
+        r"^מה\s+ש(?:רואים|מוצג|נראה)(?:\s+על\s+ה?מסך)?$",
+        low,
+    ):
+        return {"mode": "visible"}
+
+    # 4) Paragraph / sentence ranges, counts, and ordinals (EN & HE)
+    for unit, en_noun, he_sing, he_pl in (
+        ("paragraph", r"paragraphs?", r"ה?פי?סקה", r"ה?פי?סקאות"),
+        ("sentence", r"sentences?", r"ה?משפט", r"ה?משפטים"),
+    ):
+        # EN: "paragraphs 2 to 4" / "paragraphs 2-4"
+        mr = re.match(rf"^(?:the\s+)?{en_noun}\s+(\w+)\s*(?:to|through|-)\s*(\w+)$", low)
+        if mr:
+            a, b = _parse_num_token(mr.group(1)), _parse_num_token(mr.group(2))
+            if a and b:
+                return {"mode": unit, "start": min(a, b), "end": max(a, b)}
+        # HE: "פסקאות 2 עד 4" / "מפסקה 2 עד פסקה 4"
+        mr = re.match(rf"^(?:מ?{he_sing}|{he_pl})\s+(\S+)\s+עד\s+(?:{he_sing}\s+)?(\S+)$", low)
+        if mr:
+            a, b = _parse_num_token(mr.group(1)), _parse_num_token(mr.group(2))
+            if a and b:
+                return {"mode": unit, "start": min(a, b), "end": max(a, b)}
+        # EN: "first 2 paragraphs" / "last 3 sentences"
+        mc = re.match(rf"^(?:the\s+)?(first|last)\s+(\w+)\s+{en_noun}$", low)
+        if mc:
+            n = _parse_num_token(mc.group(2))
+            if n:
+                return {"mode": unit, "last_n": n} if mc.group(1) == "last" else {"mode": unit, "start": 1, "end": n}
+        # HE: "שתי הפסקאות הראשונות" / "3 המשפטים הראשונים" / "שתי הפסקאות האחרונות"
+        mc = re.match(rf"^(\S+)\s+{he_pl}\s+(ה?ראשונות|ה?ראשונים|ה?אחרונות|ה?אחרונים)$", low)
+        if mc:
+            n = _parse_num_token(mc.group(1))
+            if n:
+                is_last = "אחרונ" in mc.group(2)
+                return {"mode": unit, "last_n": n} if is_last else {"mode": unit, "start": 1, "end": n}
+        # EN: "last paragraph" / "first paragraph" / "second paragraph" / "paragraph 2"
+        mo = re.match(rf"^(?:the\s+)?(\w+)\s+{en_noun}$", low)
+        if mo:
+            tok = mo.group(1)
+            if tok == "last":
+                return {"mode": unit, "last_n": 1}
+            n = _parse_num_token(tok)
+            if n:
+                return {"mode": unit, "start": n, "end": n}
+        mo2 = re.match(rf"^(?:the\s+)?{en_noun}\s+(?:number\s+)?(\w+)$", low)
+        if mo2:
+            tok = mo2.group(1)
+            if tok == "last":
+                return {"mode": unit, "last_n": 1}
+            n = _parse_num_token(tok)
+            if n:
+                return {"mode": unit, "start": n, "end": n}
+        # HE: "הפסקה הראשונה" / "פסקה ראשונה" / "פסקה 2" / "פסקה מספר 2" / "המשפט האחרון"
+        mh = re.match(rf"^{he_sing}\s+(?:מספר\s+)?(\S+)$", low)
+        if mh:
+            tok = mh.group(1)
+            if tok in ("אחרון", "אחרונה", "האחרון", "האחרונה"):
+                return {"mode": unit, "last_n": 1}
+            n = _parse_num_token(tok)
+            if n:
+                return {"mode": unit, "start": n, "end": n}
+
+    # 5) Heading / title
+    mhd = re.match(
+        r"^(?:the\s+)?(?:(first|second|third|fourth|fifth|last|main)\s+)?(?:heading|title|header)(?:\s+(\w+))?$|"
+        r"^ה?כותרת(?:\s+(ה?ראשית|ה?ראשונה|ה?שנייה|ה?שניה|ה?שלישית|ה?רביעית|ה?חמישית|ה?אחרונה|\d+))?$",
+        low,
+    )
+    if mhd:
+        ord_tok = mhd.group(1) or mhd.group(2) or mhd.group(3) or ""
+        if ord_tok in ("last", "אחרונה", "האחרונה"):
+            return {"mode": "heading", "last": True}
+        idx = _parse_num_token(ord_tok) if ord_tok and ord_tok not in ("main", "ראשית", "הראשית") else 1
+        return {"mode": "heading", "index": idx or 1}
+
+    # 6) From X to Y
+    mft = re.match(
+        r"^(?:the\s+text\s+)?from\s+(.+?)\s+to\s+(.+)$|"
+        r"^(?:ה?טקסט\s+)?מ[- ]?(.+?)\s+עד\s+(.+)$",
+        target,
+        re.I,
+    )
+    if mft:
+        start_q = (mft.group(1) or mft.group(3) or "").strip("\"'״׳ ").strip()
+        end_q = (mft.group(2) or mft.group(4) or "").strip("\"'״׳ ").strip()
+        if start_q and end_q:
+            return {"mode": "from_to", "start_query": start_q, "end_query": end_q}
+
+    # 7) Paragraph/section/sentence about or starting with <query>
+    mab = re.match(
+        r"^(?:the\s+)?(paragraph|section|part|sentence|text)\s+(?:about|regarding|containing|with|starting\s+with|that\s+starts\s+with)\s+(.+)$|"
+        r"^ה?(פי?סקה|קטע|חלק|משפט|טקסט)\s+(?:על|אודות|לגבי|שמכילה?|עם|שמתחילה?\s+ב[- ]?|המתחילה?\s+ב[- ]?)\s*(.+)$",
+        target,
+        re.I,
+    )
+    if mab:
+        kind_raw = (mab.group(1) or mab.group(3) or "").lower()
+        query = (mab.group(2) or mab.group(4) or "").strip("\"'״׳ ").strip()
+        if query:
+            unit = "sentence" if kind_raw in ("sentence", "משפט") else "paragraph"
+            return {"mode": "about", "unit": unit, "query": query}
+
+    # 8) Explicit phrase selection (skip obvious UI-control words like button/link/menu)
+    if not re.match(r"^(?:the\s+)?(?:button|link|menu|tab|item|option|checkbox|כפתור|קישור|תפריט|לשונית)\b", low):
+        return {"mode": "phrase", "query": target}
+    return None
+
+
+def _clean_single_line_anchor(line: str) -> str:
+    """Return the longest clean single-line substring (free of U+FFFC / line breaks) suitable for
+    UIA TextRange.FindText()."""
+    parts = [p.strip() for p in (line or "").replace("\r", "\n").split("\n")]
+    best = ""
+    for part in parts:
+        for seg in part.split(OBJECT_REPLACEMENT):
+            seg = seg.strip()
+            if len(seg) > len(best):
+                best = seg
+    return best
+
+
+def _split_raw_paragraphs(raw_text: str, max_paragraphs: int = MAX_PARAGRAPHS) -> List[Tuple[str, str, str]]:
+    """Split raw UIA document text into ``(clean_text, start_anchor, end_anchor)`` tuples where
+    start_anchor and end_anchor are exact single-line substrings for ``TextRange.FindText()``."""
+    if not raw_text:
+        return []
+    text = raw_text.replace("\r\n", "\n").replace("\r", "\n")
+    raw_blocks = re.split(r"\n\s*\n+", text)
+    if len(raw_blocks) == 1 and "\n" in text:
+        raw_blocks = [ln for ln in text.split("\n") if ln.strip()]
+    out: List[Tuple[str, str, str]] = []
+    for blk in raw_blocks:
+        lines = [_clean_single_line_anchor(ln) for ln in blk.split("\n")]
+        lines = [ln for ln in lines if ln and any(ch.isalnum() for ch in ln)]
+        if not lines:
+            continue
+        clean = " ".join(lines).strip()
+        if not clean:
+            continue
+        out.append((clean, lines[0], lines[-1]))
+        if len(out) >= max_paragraphs:
+            break
+    return out
+
+
+def _split_raw_sentences(raw_text: str, max_sentences: int = 300) -> List[Tuple[str, str, str]]:
+    """Split raw UIA document text into ``(clean_sentence, start_anchor, end_anchor)`` tuples."""
+    paras = _split_raw_paragraphs(raw_text)
+    out: List[Tuple[str, str, str]] = []
+    for clean_p, p_start, p_end in paras:
+        segs = [s.strip() for s in re.split(r"(?<=[.!?])\s+", clean_p) if s.strip() and any(c.isalnum() for c in s)]
+        if len(segs) <= 1:
+            out.append((clean_p, p_start, p_end))
+        else:
+            for s in segs:
+                out.append((s, s, s))
+        if len(out) >= max_sentences:
+            break
+    return out[:max_sentences]
 
 
 @dataclass
@@ -588,19 +867,42 @@ class WindowInspector:
         except Exception:
             return False
 
-    def _extract_text_of(self, el, UIA) -> str:
+    def _extract_text_pattern_only(self, el, UIA, prefer_visible: bool = False) -> str:
+        """Read text strictly from UIA TextPattern (preferring visible viewport ranges for
+        large terminal buffers like Windows Terminal's TermControl)."""
         try:
             p = el.GetCurrentPattern(UIA_TEXT_PATTERN)
-            if p:
-                iface = getattr(UIA, "IUIAutomationTextPattern", None)
-                tp = p.QueryInterface(iface) if iface is not None and hasattr(p, "QueryInterface") else p
-                rng = getattr(tp, "DocumentRange", None)
-                if rng is not None:
-                    txt = rng.GetText(MAX_DOC_CHARS) or ""
-                    if txt.strip():
-                        return txt
+            if not p:
+                return ""
+            iface = getattr(UIA, "IUIAutomationTextPattern", None)
+            tp = p.QueryInterface(iface) if iface is not None and hasattr(p, "QueryInterface") else p
+            if prefer_visible:
+                try:
+                    vis = tp.GetVisibleRanges()
+                    n = int(getattr(vis, "Length", 0) or 0)
+                    parts = []
+                    for i in range(n):
+                        t = vis.GetElement(i).GetText(MAX_DOC_CHARS) or ""
+                        if t.strip():
+                            parts.append(t)
+                    joined = "\n".join(parts)
+                    if joined.strip():
+                        return joined
+                except Exception:
+                    pass
+            rng = getattr(tp, "DocumentRange", None)
+            if rng is not None:
+                txt = rng.GetText(MAX_DOC_CHARS) or ""
+                if txt.strip():
+                    return txt
         except Exception:
             pass
+        return ""
+
+    def _extract_text_of(self, el, UIA) -> str:
+        txt = self._extract_text_pattern_only(el, UIA, prefer_visible=False)
+        if txt:
+            return txt
         try:
             p = el.GetCurrentPattern(UIA_VALUE_PATTERN)
             if p:
@@ -1254,9 +1556,29 @@ class WindowInspector:
                             simg = ScreenImage(name=name, rect=r, offscreen=False, hwnd=hwnd,
                                                position=len(images), from_pointer=True)
                             images.append(WindowImage(index=len(images) + 1, name=name, position=pos, rect=r, screen_image=simg))
-                    elif ctype == UIA_TEXT and name:
-                        loose_texts.append(name)
+                    elif ctype == UIA_TEXT:
+                        # Terminal viewports (Windows Terminal TermControl, conhost Text Area) are
+                        # UIA_TEXT controls whose Name is only the tab title ('Windows PowerShell')
+                        # while their actual content lives in TextPattern.
+                        tp_txt = (
+                            self._extract_text_pattern_only(child, UIA, prefer_visible=True)
+                            if (width(r) >= 200 and height(r) >= 100)
+                            else ""
+                        )
+                        if tp_txt:
+                            doc_texts.append(tp_txt)
+                            regions.append(WindowRegion(kind="document", position=pos, name=name or "Terminal", rect=r))
+                        elif name:
+                            loose_texts.append(name)
                     else:
+                        tp_txt = (
+                            self._extract_text_pattern_only(child, UIA, prefer_visible=True)
+                            if (width(r) >= 200 and height(r) >= 100)
+                            else ""
+                        )
+                        if tp_txt:
+                            doc_texts.append(tp_txt)
+                            regions.append(WindowRegion(kind="document", position=pos, name=name, rect=r))
                         walk(child, depth + 1)
 
                 try:
@@ -1300,6 +1622,265 @@ class WindowInspector:
                         break
 
         return regions, paragraphs, images, controls
+
+    def _find_main_landmark_range(self, doc, tp, uia):
+        """Return the UIA TextRange of the page's <main> landmark (UIA_MainLandmarkTypeId=80002)
+        when present and containing real text, else None."""
+        try:
+            if not hasattr(uia, "CreatePropertyCondition") or not hasattr(doc, "FindAll"):
+                return None
+            cond = uia.CreatePropertyCondition(UIA_LANDMARK_TYPE_PROP, UIA_MAIN_LANDMARK_TYPE)
+            mains = doc.FindAll(UIA_TREE_SCOPE_SUBTREE, cond)
+            count = int(getattr(mains, "Length", 0) or 0)
+            best_rng = None
+            best_len = 0
+            for i in range(min(count, 5)):
+                try:
+                    el = mains.GetElement(i)
+                    if bool(el.CurrentIsOffscreen):
+                        continue
+                    rng = tp.RangeFromChild(el)
+                    if rng is None:
+                        continue
+                    txt = (rng.GetText(400) or "").strip()
+                    if len(txt) > best_len:
+                        best_len = len(txt)
+                        best_rng = rng
+                except Exception:
+                    continue
+            if best_rng is not None and best_len >= 15:
+                return best_rng
+        except Exception:
+            pass
+        return None
+
+    @staticmethod
+    def _find_anchor_range(scope_range, anchor: str, backward: bool = False):
+        """Find ``anchor`` inside ``scope_range`` using progressively shorter single-line probes
+        so minor trailing punctuation or whitespace never causes FindText to miss."""
+        cand = _clean_single_line_anchor(anchor)
+        if not cand:
+            return None
+        probes = [cand]
+        if len(cand) > 60:
+            probes.append(cand[-60:].strip() if backward else cand[:60].strip())
+        if len(cand) > 32:
+            probes.append(cand[-32:].strip() if backward else cand[:32].strip())
+        words = cand.split()
+        if len(words) >= 4:
+            short = " ".join(words[-4:] if backward else words[:4])
+            if short not in probes:
+                probes.append(short)
+        for probe in probes:
+            if not probe:
+                continue
+            try:
+                found = scope_range.FindText(probe, 1 if backward else 0, 1)
+                if found is not None:
+                    return found
+            except Exception:
+                continue
+        return None
+
+    def _select_span_in_range(self, scope_range, start_anchor: str, end_anchor: str) -> Optional[str]:
+        """Locate ``start_anchor .. end_anchor`` within ``scope_range``, call ``.Select()``, and
+        return the selected text (or None if not found)."""
+        r_start = self._find_anchor_range(scope_range, start_anchor, backward=False)
+        if r_start is None:
+            return None
+        if end_anchor == start_anchor and len(start_anchor) <= 80:
+            sel = r_start
+        else:
+            tail_scope = scope_range.Clone()
+            try:
+                tail_scope.MoveEndpointByRange(0, r_start, 0)  # Start := r_start.Start
+            except Exception:
+                pass
+            r_end = self._find_anchor_range(tail_scope, end_anchor, backward=False)
+            if r_end is None:
+                r_end = self._find_anchor_range(scope_range, end_anchor, backward=True)
+            if r_end is None:
+                sel = r_start
+            else:
+                sel = r_start.Clone()
+                try:
+                    sel.MoveEndpointByRange(1, r_end, 1)  # End := r_end.End
+                except Exception:
+                    pass
+        try:
+            sel.ScrollIntoView(True)
+        except Exception:
+            pass
+        sel.Select()
+        try:
+            return (sel.GetText(500) or "").strip() or start_anchor
+        except Exception:
+            return start_anchor
+
+    def select_browser_text(self, hwnd: int, instruction: str) -> BrowserSelectResult:
+        """Select text visually inside browser window ``hwnd`` according to a spoken English or
+        Hebrew instruction (e.g. 'select the text in the main window', 'select the first paragraph',
+        'בחר את הפסקה הראשונה'). Uses UIA TextPattern.Select()."""
+        spec = parse_browser_select_instruction(instruction)
+        if spec is None:
+            return BrowserSelectResult(ok=False, reason="not_found")
+        if not hwnd or not self.available():
+            return BrowserSelectResult(ok=False, reason="no_document")
+
+        with per_monitor_dpi():
+            try:
+                uia, UIA = self.backend._client()
+                top = uia.ElementFromHandle(hwnd)
+                if not top:
+                    return BrowserSelectResult(ok=False, reason="no_document")
+                doc, _url = self._find_browser_document(top, uia, UIA)
+                tp = self.backend._text_pattern(doc, UIA)
+                if tp is None:
+                    return BrowserSelectResult(ok=False, reason="no_document")
+                doc_range = getattr(tp, "DocumentRange", None)
+                if doc_range is None:
+                    return BrowserSelectResult(ok=False, reason="no_document")
+
+                mode = spec["mode"]
+                if mode == "clear":
+                    caret = doc_range.Clone()
+                    caret.MoveEndpointByRange(1, caret, 0)
+                    caret.Select()
+                    return BrowserSelectResult(ok=True, selected_text="", reason="cleared")
+
+                main_range = self._find_main_landmark_range(doc, tp, uia)
+
+                if mode == "main":
+                    target_rng = main_range if main_range is not None else doc_range
+                    target_rng.Select()
+                    return BrowserSelectResult(
+                        ok=True,
+                        selected_text=(target_rng.GetText(500) or "").strip(),
+                        reason="ok",
+                    )
+
+                if mode == "all":
+                    doc_range.Select()
+                    return BrowserSelectResult(
+                        ok=True,
+                        selected_text=(doc_range.GetText(500) or "").strip(),
+                        reason="ok",
+                    )
+
+                if mode == "visible":
+                    vis = tp.GetVisibleRanges()
+                    n = int(getattr(vis, "Length", 0) or 0)
+                    if n <= 0:
+                        return BrowserSelectResult(ok=False, reason="not_found")
+                    rng = vis.GetElement(0).Clone()
+                    if n > 1:
+                        rng.MoveEndpointByRange(1, vis.GetElement(n - 1), 1)
+                    rng.Select()
+                    return BrowserSelectResult(
+                        ok=True,
+                        selected_text=(rng.GetText(500) or "").strip(),
+                        reason="ok",
+                    )
+
+                if mode == "heading":
+                    headings = []
+                    if hasattr(uia, "CreatePropertyCondition") and hasattr(doc, "FindAll"):
+                        try:
+                            cond = uia.CreatePropertyCondition(UIA_LOCALIZED_CONTROL_TYPE_PROP, "heading")
+                            found_h = doc.FindAll(UIA_TREE_SCOPE_SUBTREE, cond)
+                            for i in range(min(int(getattr(found_h, "Length", 0) or 0), 30)):
+                                el = found_h.GetElement(i)
+                                if not bool(getattr(el, "CurrentIsOffscreen", False)):
+                                    headings.append(el)
+                        except Exception:
+                            headings = []
+                    if headings:
+                        h_el = headings[-1] if spec.get("last") else headings[min(max(0, spec.get("index", 1) - 1), len(headings) - 1)]
+                        hr = tp.RangeFromChild(h_el)
+                        if hr is not None:
+                            try:
+                                hr.ScrollIntoView(True)
+                            except Exception:
+                                pass
+                            hr.Select()
+                            return BrowserSelectResult(ok=True, selected_text=(hr.GetText(300) or "").strip(), reason="ok")
+                    # Fallback to first paragraph of main content / document
+                    scope = main_range if main_range is not None else doc_range
+                    paras = _split_raw_paragraphs(scope.GetText(MAX_DOC_CHARS) or "")
+                    if paras:
+                        p = paras[-1] if spec.get("last") else paras[min(max(0, spec.get("index", 1) - 1), len(paras) - 1)]
+                        txt = self._select_span_in_range(scope, p[1], p[2])
+                        if txt:
+                            return BrowserSelectResult(ok=True, selected_text=txt, reason="ok")
+                    return BrowserSelectResult(ok=False, reason="not_found")
+
+                if mode in ("paragraph", "sentence"):
+                    scopes = [s for s in (main_range, doc_range) if s is not None]
+                    splitter = _split_raw_paragraphs if mode == "paragraph" else _split_raw_sentences
+                    for scope in scopes:
+                        items = splitter(scope.GetText(MAX_DOC_CHARS) or "")
+                        if not items:
+                            continue
+                        if "last_n" in spec:
+                            cnt = max(1, int(spec["last_n"]))
+                            s_idx = max(0, len(items) - cnt)
+                            e_idx = len(items) - 1
+                        else:
+                            s_idx = max(0, int(spec["start"]) - 1)
+                            e_idx = max(s_idx, int(spec["end"]) - 1)
+                            if s_idx >= len(items):
+                                continue
+                            e_idx = min(e_idx, len(items) - 1)
+                        txt = self._select_span_in_range(scope, items[s_idx][1], items[e_idx][2])
+                        if txt:
+                            return BrowserSelectResult(ok=True, selected_text=txt, reason="ok")
+                    return BrowserSelectResult(ok=False, reason="not_found")
+
+                if mode == "from_to":
+                    scopes = [s for s in (main_range, doc_range) if s is not None]
+                    for scope in scopes:
+                        txt = self._select_span_in_range(scope, spec["start_query"], spec["end_query"])
+                        if txt:
+                            return BrowserSelectResult(ok=True, selected_text=txt, reason="ok")
+                    return BrowserSelectResult(ok=False, reason="not_found")
+
+                if mode == "about":
+                    query_low = spec["query"].lower()
+                    q_words = [w for w in re.findall(r"[\w\u0590-\u05ff]+", query_low) if len(w) >= 2]
+                    splitter = _split_raw_sentences if spec.get("unit") == "sentence" else _split_raw_paragraphs
+                    scopes = [s for s in (main_range, doc_range) if s is not None]
+                    for scope in scopes:
+                        items = splitter(scope.GetText(MAX_DOC_CHARS) or "")
+                        best_item = None
+                        best_score = 0
+                        for item in items:
+                            low_item = item[0].lower()
+                            if query_low in low_item:
+                                best_item = item
+                                best_score = 1000
+                                break
+                            if q_words:
+                                hits = sum(1 for w in q_words if w in low_item)
+                                if hits > best_score:
+                                    best_score = hits
+                                    best_item = item
+                        if best_item is not None and best_score > 0:
+                            txt = self._select_span_in_range(scope, best_item[1], best_item[2])
+                            if txt:
+                                return BrowserSelectResult(ok=True, selected_text=txt, reason="ok")
+                    return BrowserSelectResult(ok=False, reason="not_found")
+
+                if mode == "phrase":
+                    query = spec["query"]
+                    scopes = [s for s in (main_range, doc_range) if s is not None]
+                    for scope in scopes:
+                        txt = self._select_span_in_range(scope, query, query)
+                        if txt:
+                            return BrowserSelectResult(ok=True, selected_text=txt, reason="ok")
+                    return BrowserSelectResult(ok=False, reason="not_found")
+            except Exception as e:
+                logging.debug(f"select_browser_text failed: {e!r}")
+        return BrowserSelectResult(ok=False, reason="not_found")
 
     def browser_navigation_context(self) -> Tuple[int, bool, bool]:
         """Return ``(hwnd, is_browser, has_selection)`` for the currently focused window so
