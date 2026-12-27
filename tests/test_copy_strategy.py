@@ -236,6 +236,21 @@ class TestRawKeyEvents(unittest.TestCase):
         # Only LAlt then LCtrl released — never spurious RAlt/VK_MENU/R/T
         self.assertEqual(ups, [0xA4, 0xA2])
 
+    def test_insert_and_replace_text_preserves_clipboard_and_sends_ctrl_v(self):
+        cb = FakeClipboard({CF_UNICODETEXT: utf16z("original clipboard")})
+        cap = TextCapturer(clipboard_api=cb)
+        pasted = []
+        cap.release_hotkey_keys = lambda: None
+
+        def fake_paste():
+            pasted.append(cap.get_clipboard_text())
+
+        cap.send_paste_keys = fake_paste
+        ok = cap.replace_selected_text("שלום עולם")
+        self.assertTrue(ok)
+        self.assertEqual(pasted, ["שלום עולם"])
+        self.assertEqual(cb.data, {CF_UNICODETEXT: utf16z("original clipboard")})
+
 
 class TestSpokenNotice(unittest.TestCase):
     def make(self, issue):

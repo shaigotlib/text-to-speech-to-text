@@ -716,6 +716,51 @@ class TextCapturer:
         self.release_hotkey_keys()
         self.send_copy_keys(combo or (COPY_CTRL_INSERT if is_terminal else COPY_CTRL_C))
 
+    def send_paste_keys(self) -> None:
+        """Send Ctrl+V cleanly to insert clipboard text at the current caret/selection."""
+        KEYEVENTF_KEYUP = 0x0002
+        VK_CONTROL, VK_V = 0x11, 0x56
+        try:
+            self._user32.keybd_event(VK_CONTROL, 0, 0, 0)
+            self._user32.keybd_event(VK_V, 0, 0, 0)
+            time.sleep(0.02)
+            self._user32.keybd_event(VK_V, 0, KEYEVENTF_KEYUP, 0)
+            self._user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
+        except Exception:
+            pass
+
+    def insert_text(self, text: str) -> bool:
+        """Insert (or replace the current selection with) Unicode ``text`` in the focused editable
+        control via clipboard backup -> set text -> Ctrl+V -> clipboard restore."""
+        if text is None:
+            return False
+        with _CAPTURE_LOCK:
+            watcher = self.clipboard_watcher
+            if watcher is not None:
+                watcher.pause()
+            try:
+                backup = self.backup_clipboard()
+                if not self.set_clipboard_text(text):
+                    self.restore_clipboard(backup)
+                    return False
+                time.sleep(0.02)
+                self.release_hotkey_keys()
+                self.send_paste_keys()
+                # Wait briefly so the target application reads CF_UNICODETEXT before we restore.
+                time.sleep(0.09)
+                self.restore_clipboard(backup)
+                return True
+            except Exception as e:
+                logging.error(f"insert_text failed: {e!r}")
+                return False
+            finally:
+                if watcher is not None:
+                    watcher.resume()
+
+    def replace_selected_text(self, text: str) -> bool:
+        """Replace currently selected text in an editable control with ``text``."""
+        return self.insert_text(text)
+
     def get_selected_text(self, timeout_ms: int = 400) -> str:
         """Capture highlighted text across the active application window:
         1. Backs up current clipboard.

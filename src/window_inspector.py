@@ -70,8 +70,9 @@ UIA_LANDMARK_TYPE_PROP = 30157
 UIA_MAIN_LANDMARK_TYPE = 80002
 UIA_TREE_SCOPE_SUBTREE = 4
 
-# MSAA / LegacyIAccessible state flags used by browsers to mark visually hidden elements
+# MSAA / LegacyIAccessible state flags used by browsers/apps to mark hidden or read-only elements
 STATE_SYSTEM_UNAVAILABLE = 0x00000001
+STATE_SYSTEM_READONLY = 0x00000040
 STATE_SYSTEM_INVISIBLE = 0x00008000
 STATE_SYSTEM_OFFSCREEN = 0x00010000
 
@@ -604,6 +605,118 @@ def _split_raw_sentences(raw_text: str, max_sentences: int = 300) -> List[Tuple[
 
 
 @dataclass
+class WindowSection:
+    """One numbered high-level section of a focused window (Section 1, Section 2, ...).
+    Remembered by WindowAssistant so Ctrl+Alt+L can read, translate, summarize, focus, describe
+    images in, or jump to editable fields inside any section by number."""
+
+    index: int
+    title: str
+    kind: str  # popup_menu, menu, toolbar, tabs, tree, list, document, editor, form, images, status
+    position: str = "center"
+    rect: Rect = (0, 0, 0, 0)
+    text: str = ""
+    items: List[str] = field(default_factory=list)
+    selected: str = ""
+    controls: List[WindowControl] = field(default_factory=list)
+    images: List[WindowImage] = field(default_factory=list)
+
+    def readable_text(self) -> str:
+        """Exact speakable text of this section (behaves like selected text when read aloud)."""
+        if self.text.strip():
+            return self.text.strip()
+        if self.items:
+            return ", ".join(self.items)
+        if self.controls:
+            parts = []
+            for c in self.controls:
+                desc = c.name or c.kind
+                if c.checked is not None:
+                    desc += " (checked)" if c.checked else " (unchecked)"
+                elif c.value:
+                    desc += f": {c.value}"
+                parts.append(desc)
+            return ", ".join(parts)
+        return self.title
+
+    def high_level_sentence(self, app_name: str = "", title_note: str = "", include_app: bool = False) -> str:
+        prefix = f"Section {self.index}: "
+        app_lead = f"{app_name}{title_note} " if (include_app and app_name) else ""
+        loc = f"on the {self.position}" if self.position in ("left", "right") else (
+            "in the center" if self.position == "center" else f"at the {self.position}"
+        )
+        if self.kind in ("document", "editor"):
+            paras = split_paragraphs(self.text) if self.text else []
+            n_p = len(paras)
+            bits = [f"{app_lead}{self.title} ({loc})"] if app_lead else [f"{self.title} {loc}"]
+            if n_p:
+                bits.append(f"containing {n_p} paragraph{'s' if n_p != 1 else ''} of text")
+            editable_fields = [c for c in self.controls if c.kind in ("input", "checkbox", "radio", "combobox")]
+            if editable_fields:
+                f_names = ", ".join(c.name or c.kind for c in editable_fields[:8])
+                bits.append(f"with {len(editable_fields)} form field{'s' if len(editable_fields) != 1 else ''}: {f_names}")
+            btns = [c for c in self.controls if c.kind == "button" and c.enabled]
+            if btns:
+                bits.append(f". Clickable buttons: {', '.join(b.name for b in btns[:8])}")
+            links = [c for c in self.controls if c.kind == "link"]
+            if links:
+                bits.append(f". Clickable links: {', '.join(l.name for l in links[:6])}")
+            if self.images:
+                n_i = len(self.images)
+                bits.append(f"and {n_i} visible image{'s' if n_i != 1 else ''}")
+            return prefix + " ".join(bits).strip() + "."
+        if self.kind == "form":
+            fields = [c for c in self.controls if c.kind in ("input", "checkbox", "radio", "combobox")]
+            btns = [c for c in self.controls if c.kind == "button" and c.enabled]
+            links = [c for c in self.controls if c.kind == "link"]
+            bits = []
+            if fields:
+                names = ", ".join(f.name or f.kind for f in fields[:8])
+                bits.append(f"{app_lead}form {loc} with {len(fields)} form field{'s' if len(fields) != 1 else ''}: {names}")
+            elif btns:
+                bits.append(f"{app_lead}controls {loc}")
+            if btns:
+                bits.append(f"clickable buttons: {', '.join(b.name for b in btns[:8])}")
+            if links:
+                bits.append(f"clickable links: {', '.join(l.name for l in links[:6])}")
+            return prefix + ("; ".join(bits) if bits else f"{app_lead}{self.title} {loc}") + "."
+        if self.kind == "images":
+            n_i = len(self.images)
+            locs = ", ".join(f"image {im.index} at the {im.position}" for im in self.images[:3])
+            return prefix + f"{app_lead}{n_i} visible image{'s' if n_i != 1 else ''}" + (f" ({locs})" if locs else "") + "."
+        phrase = f"{app_lead}{self.title} {loc}"
+        if self.items:
+            phrase += f" with {len(self.items)} item{'s' if len(self.items) != 1 else ''}"
+        if self.selected:
+            phrase += f", and {self.selected} is selected"
+        if self.images:
+            n_i = len(self.images)
+            phrase += f", with {n_i} visible image{'s' if n_i != 1 else ''}"
+        return prefix + phrase + "."
+
+
+@dataclass
+class EditFocusContext:
+    """Keyboard-focus state for dictation and form navigation (strictly caret/focus based)."""
+
+    hwnd: int
+    is_editable: bool
+    has_selection: bool = False
+    selected_text: str = ""
+    control_name: str = ""
+    current_value: str = ""
+    rect: Rect = (0, 0, 0, 0)
+    index: int = 0
+    total: int = 0
+
+
+def _point_in_rect(pt: Tuple[int, int], r: Rect, pad: int = 12) -> bool:
+    if width(r) <= 0 or height(r) <= 0:
+        return False
+    return (r[0] - pad) <= pt[0] <= (r[2] + pad) and (r[1] - pad) <= pt[1] <= (r[3] + pad)
+
+
+@dataclass
 class WindowSnapshot:
     """Everything known locally about one focused window."""
 
@@ -637,12 +750,193 @@ class WindowSnapshot:
     def form_fields(self) -> List[WindowControl]:
         return [c for c in self.controls if c.kind in ("input", "checkbox", "radio", "combobox")]
 
+    def build_sections(self) -> List[WindowSection]:
+        """Build deterministic, ordered numbered sections (Section 1, Section 2, ...) covering
+        all regions, text, forms/buttons/links, and visible images of this focused window."""
+        sections: List[WindowSection] = []
+        used_doc_text = False
+        assigned_images: set = set()
+
+        def attach_images_for(r: Rect) -> List[WindowImage]:
+            out: List[WindowImage] = []
+            if width(r) <= 0 or height(r) <= 0:
+                return out
+            for im in self.images:
+                if im.index in assigned_images:
+                    continue
+                cx = (im.rect[0] + im.rect[2]) // 2
+                cy = (im.rect[1] + im.rect[3]) // 2
+                if _point_in_rect((cx, cy), r, pad=16):
+                    out.append(im)
+                    assigned_images.add(im.index)
+            return out
+
+        def controls_inside(r: Rect) -> List[WindowControl]:
+            if width(r) <= 0 or height(r) <= 0:
+                return []
+            out: List[WindowControl] = []
+            for c in self.controls:
+                if c.kind in ("input", "checkbox", "radio", "combobox", "button", "link"):
+                    if c.kind == "button" and c.name.strip().lower() in _WINDOW_CHROME_BUTTONS:
+                        continue
+                    cx = (c.rect[0] + c.rect[2]) // 2
+                    cy = (c.rect[1] + c.rect[3]) // 2
+                    if _point_in_rect((cx, cy), r, pad=10):
+                        out.append(c)
+            return out
+
+        # Single simple text editor/document with no menus/lists (e.g. Notepad)
+        non_doc_regions = [r for r in self.regions if r.kind not in ("document", "editor")]
+        if self.paragraphs and not non_doc_regions:
+            doc_reg = next((r for r in self.regions if r.kind in ("document", "editor")), None)
+            sec_rect = doc_reg.rect if (doc_reg and width(doc_reg.rect) > 0) else self.rect
+            sec_kind = doc_reg.kind if doc_reg else "editor"
+            sec_title = doc_reg.spoken_label(self.app_name) if doc_reg else (self.app_name or "document area")
+            sec_imgs = list(self.images)
+            assigned_images.update(im.index for im in sec_imgs)
+            sections.append(
+                WindowSection(
+                    index=1,
+                    title=sec_title,
+                    kind=sec_kind,
+                    position=doc_reg.position if doc_reg else "center",
+                    rect=sec_rect,
+                    text=self.full_text,
+                    controls=self.form_fields() + self.clickable_buttons() + self.clickable_links(),
+                    images=sec_imgs,
+                )
+            )
+            return sections
+
+        # General multi-region window: preserve logical reading order (popup_menu first, then regions)
+        for reg in self.regions[:10]:
+            label = reg.spoken_label(self.app_name)
+            sec_text = ""
+            sec_ctrls: List[WindowControl] = []
+            if reg.kind in ("document", "editor") and self.paragraphs and not used_doc_text:
+                sec_text = self.full_text
+                used_doc_text = True
+                sec_ctrls = controls_inside(reg.rect)
+            elif reg.items:
+                sec_text = ", ".join(reg.items)
+            sec_imgs = attach_images_for(reg.rect)
+            sections.append(
+                WindowSection(
+                    index=len(sections) + 1,
+                    title=label,
+                    kind=reg.kind,
+                    position=reg.position,
+                    rect=reg.rect,
+                    text=sec_text,
+                    items=list(reg.items),
+                    selected=reg.selected,
+                    controls=sec_ctrls,
+                    images=sec_imgs,
+                )
+            )
+
+        # If paragraphs exist but no document/editor region captured them, add a main text section
+        if self.paragraphs and not used_doc_text:
+            sections.append(
+                WindowSection(
+                    index=len(sections) + 1,
+                    title="main text",
+                    kind="document",
+                    position="center",
+                    rect=self.rect,
+                    text=self.full_text,
+                    images=attach_images_for(self.rect),
+                )
+            )
+
+        # Unattached form fields / clickable buttons / links -> form/controls section
+        attached_ctrl_ids = {id(c) for s in sections for c in s.controls}
+        rem_fields = [c for c in self.form_fields() if id(c) not in attached_ctrl_ids]
+        rem_btns = [c for c in self.clickable_buttons() if c.enabled and id(c) not in attached_ctrl_ids]
+        rem_links = [c for c in self.clickable_links() if id(c) not in attached_ctrl_ids]
+        # Avoid creating a redundant controls section for buttons already represented in a toolbar region
+        toolbar_items = {it.lower() for s in sections if s.kind in ("toolbar", "menu", "popup_menu") for it in s.items}
+        rem_btns = [b for b in rem_btns if b.name.lower() not in toolbar_items]
+        if rem_fields or (rem_btns and not any(s.kind == "form" for s in sections)) or (rem_links and not sections):
+            all_rem = rem_fields + rem_btns + rem_links
+            r0 = all_rem[0].rect if all_rem else self.rect
+            pos = all_rem[0].position if all_rem else "center"
+            sections.append(
+                WindowSection(
+                    index=len(sections) + 1,
+                    title="form" if rem_fields else "controls",
+                    kind="form",
+                    position=pos,
+                    rect=r0 if width(r0) > 0 else self.rect,
+                    controls=all_rem,
+                )
+            )
+
+        # Any remaining images not inside a section's bounding box -> attach to doc/center or own section
+        rem_imgs = [im for im in self.images if im.index not in assigned_images]
+        if rem_imgs:
+            doc_secs = [s for s in sections if s.kind in ("document", "editor")]
+            if doc_secs and all(width(im.rect) == 0 for im in rem_imgs):
+                doc_secs[0].images.extend(rem_imgs)
+            else:
+                sections.append(
+                    WindowSection(
+                        index=len(sections) + 1,
+                        title="visible images",
+                        kind="images",
+                        position=rem_imgs[0].position,
+                        rect=rem_imgs[0].rect,
+                        images=rem_imgs,
+                    )
+                )
+
+        if not sections:
+            sections.append(
+                WindowSection(
+                    index=1,
+                    title=self.app_name or self.title or "window",
+                    kind="document",
+                    position="center",
+                    rect=self.rect,
+                    text=self.full_text or self.title,
+                    images=list(self.images),
+                )
+            )
+
+        for idx, sec in enumerate(sections, 1):
+            sec.index = idx
+        return sections
+
     def summary_context(self, max_chars: int = 6000) -> str:
         """Structured, strictly focused-window facts for LLM prompts (Ctrl+Alt+D and Ctrl+Alt+L)."""
         lines = [
             f"Application: {self.app_name} ({self.process_name or 'unknown'})",
             f"Window title: {self.title or '(untitled)'}",
         ]
+        sections = self.build_sections()
+        if sections:
+            lines.append(f"Numbered sections in this focused window ({len(sections)} total):")
+            for sec in sections:
+                bits = [f"Section {sec.index} [{sec.position}] {sec.title} ({sec.kind})"]
+                if sec.selected:
+                    bits.append(f"selected='{sec.selected}'")
+                if sec.items:
+                    shown = ", ".join(f"{i}. {it}" for i, it in enumerate(sec.items[:20], 1))
+                    extra = f" (+{len(sec.items) - 20} more)" if len(sec.items) > 20 else ""
+                    bits.append(f"items ({len(sec.items)}): {shown}{extra}")
+                elif sec.text:
+                    paras = split_paragraphs(sec.text)
+                    bits.append(f"paragraphs ({len(paras)}): {sec.text[:180]}")
+                if sec.controls:
+                    f_names = [c.name or c.kind for c in sec.controls if c.kind in ("input", "checkbox", "radio", "combobox")]
+                    b_names = [c.name for c in sec.controls if c.kind == "button" and c.enabled]
+                    if f_names:
+                        bits.append(f"form fields: {', '.join(f_names[:8])}")
+                    if b_names:
+                        bits.append(f"buttons: {', '.join(b_names[:8])}")
+                if sec.images:
+                    bits.append(f"images ({len(sec.images)}): {', '.join(im.name or f'Image {im.index}' for im in sec.images[:4])}")
+                lines.append("  - " + "; ".join(bits))
         if self.regions:
             lines.append("Named areas in this focused window:")
             for r in self.regions[:16]:
@@ -693,47 +987,15 @@ class WindowSnapshot:
         text = "\n".join(lines)
         return text[:max_chars]
 
-    def fallback_overview(self) -> str:
-        """High-level spoken description in English built purely from UIA (when Qwen3.5-4B is
-        not installed). Includes clear region keywords, form fields, links, and clickable buttons
-        usable for follow-up Ctrl+Alt+L requests."""
-        parts: List[str] = []
+    def fallback_overview(self, sections: Optional[List[WindowSection]] = None) -> str:
+        """High-level numbered spoken description in English built purely from UIA (when Qwen3.5-4B
+        is not installed). Always starts with 'Section 1:' so Ctrl+Alt+L can reference any section
+        by number ('read section 1', 'translate section 2', 'describe images in section 3', etc.)."""
+        secs = sections if sections is not None else self.build_sections()
         title_note = f", titled {self.title}" if self.title and self.app_name.lower() not in self.title.lower() else ""
-        if self.paragraphs and not [r for r in self.regions if r.kind in ("list", "tree", "menu", "popup_menu", "toolbar")]:
-            n = len(self.paragraphs)
-            noun = "paragraph" if n == 1 else "paragraphs"
-            parts.append(f"The focused window is {self.app_name}{title_note}, containing {n} {noun} of text.")
-        else:
-            parts.append(f"The focused window is {self.app_name}{title_note}.")
-            for r in self.regions[:8]:
-                desc = f"On the {r.position}" if r.position in ("left", "right") else f"At the {r.position}"
-                if r.position == "center":
-                    desc = "In the center"
-                phrase = f"{desc} there is a {r.spoken_label(self.app_name)}"
-                if r.items:
-                    phrase += f" with {len(r.items)} item{'s' if len(r.items) != 1 else ''}"
-                if r.selected:
-                    phrase += f", and {r.selected} is selected"
-                parts.append(phrase + ".")
-            if self.paragraphs:
-                n = len(self.paragraphs)
-                parts.append(f"The window contains {n} paragraph{'s' if n != 1 else ''} of text.")
-        fields = self.form_fields()
-        if fields:
-            field_names = ", ".join(f.name or f.kind for f in fields[:8])
-            parts.append(f"There {'is' if len(fields) == 1 else 'are'} {len(fields)} form field{'s' if len(fields) != 1 else ''}: {field_names}.")
-        buttons = [b for b in self.clickable_buttons() if b.enabled]
-        if buttons:
-            btn_names = ", ".join(b.name for b in buttons[:10])
-            parts.append(f"Clickable buttons: {btn_names}.")
-        links = self.clickable_links()
-        if links:
-            link_names = ", ".join(l.name for l in links[:6])
-            parts.append(f"Clickable links: {link_names}.")
-        if self.images:
-            n = len(self.images)
-            locs = ", ".join(f"image {im.index} at the {im.position}" for im in self.images[:3])
-            parts.append(f"There {'is' if n == 1 else 'are'} {n} visible image{'s' if n != 1 else ''} ({locs}).")
+        parts: List[str] = []
+        for idx, sec in enumerate(secs):
+            parts.append(sec.high_level_sentence(self.app_name, title_note=title_note, include_app=(idx == 0)))
         return " ".join(parts)
 
 
@@ -757,6 +1019,7 @@ class WindowInspector:
         self._monitors = monitors
         self._available = available
         self._cursor_pos_fn = cursor_pos_fn
+        self._last_edit_index: dict = {}
 
     @property
     def backend(self) -> UiaBackend:
@@ -1881,6 +2144,439 @@ class WindowInspector:
             except Exception as e:
                 logging.debug(f"select_browser_text failed: {e!r}")
         return BrowserSelectResult(ok=False, reason="not_found")
+
+    # ------------------------------------------------------------------ Editable focus, section focus & scroll context
+    def _is_readonly_element(self, el, UIA) -> Optional[bool]:
+        """Return True if explicitly read-only, False if explicitly writable, None if unknown."""
+        try:
+            vp = el.GetCurrentPattern(UIA_VALUE_PATTERN)
+            if vp:
+                iface = getattr(UIA, "IUIAutomationValuePattern", None)
+                if iface is not None and hasattr(vp, "QueryInterface"):
+                    vp = vp.QueryInterface(iface)
+                ro = getattr(vp, "CurrentIsReadOnly", None)
+                if ro is not None:
+                    return bool(ro)
+        except Exception:
+            pass
+        try:
+            lp = el.GetCurrentPattern(UIA_LEGACY_IACCESSIBLE_PATTERN)
+            if lp:
+                iface = getattr(UIA, "IUIAutomationLegacyIAccessiblePattern", None)
+                if iface is not None and hasattr(lp, "QueryInterface"):
+                    lp = lp.QueryInterface(iface)
+                st = int(getattr(lp, "CurrentState", 0) or 0)
+                if st & STATE_SYSTEM_READONLY:
+                    return True
+        except Exception:
+            pass
+        return None
+
+    def _is_element_editable(self, el, UIA, proc_name: str = "") -> bool:
+        """True when UIA element ``el`` is an enabled, non-read-only editable input/editor."""
+        if not el:
+            return False
+        try:
+            if not self._is_enabled(el):
+                return False
+            if bool(getattr(el, "CurrentIsOffscreen", False)):
+                return False
+            ctype = getattr(el, "CurrentControlType", 0)
+            cls = (getattr(el, "CurrentClassName", "") or "").lower()
+        except Exception:
+            return False
+        ro = self._is_readonly_element(el, UIA)
+        if ro is True:
+            return False
+        if ctype == UIA_EDIT:
+            return True
+        if ctype == UIA_COMBO_BOX:
+            return ro is False
+        if cls in ("edit", "scintilla", "richedit50w", "richedit20w", "_wwg", "richeditd2dpt"):
+            return True
+        if ctype == UIA_DOCUMENT:
+            # In web browsers, normal web pages are UIA_DOCUMENT (read-only); only editable
+            # compose/rich-text documents (ValuePattern IsReadOnly == False) or dedicated editors
+            # (Word/Notepad/WordPad) count as editable.
+            if is_browser_process(proc_name):
+                return ro is False
+            proc_low = (proc_name or "").lower()
+            if any(p in proc_low for p in ("winword", "notepad", "wordpad", "outlook", "olk")):
+                return ro is not True
+            return ro is False
+        return False
+
+    def _describe_editable_purpose(self, el, walker, UIA) -> Tuple[str, str]:
+        """Return ``(purpose_label, current_value)`` describing what an editable field is for
+        (checking CurrentLabeledBy, CurrentName, CurrentHelpText, and adjacent static text)."""
+        name = ""
+        help_txt = ""
+        try:
+            lbl_by = getattr(el, "CurrentLabeledBy", None)
+            if lbl_by is not None:
+                name = self._clean(getattr(lbl_by, "CurrentName", ""))
+        except Exception:
+            pass
+        try:
+            own_name = self._clean(getattr(el, "CurrentName", ""))
+            if own_name:
+                if not name or own_name.lower() not in name.lower():
+                    name = f"{name} ({own_name})" if name and name.lower() not in own_name.lower() else own_name
+        except Exception:
+            pass
+        try:
+            help_txt = self._clean(getattr(el, "CurrentHelpText", ""))
+        except Exception:
+            pass
+        if not name and help_txt:
+            name = help_txt
+        elif help_txt and help_txt.lower() not in name.lower():
+            name = f"{name}, {help_txt}"
+
+        # Fallback: look at previous sibling static Text label (common in desktop dialogs & web forms)
+        if not name and hasattr(walker, "GetPreviousSiblingElement"):
+            try:
+                prev = walker.GetPreviousSiblingElement(el)
+                for _ in range(2):
+                    if not prev:
+                        break
+                    if getattr(prev, "CurrentControlType", 0) == UIA_TEXT:
+                        lbl = self._clean(getattr(prev, "CurrentName", ""))
+                        if lbl:
+                            name = lbl.rstrip(":")
+                            break
+                    prev = walker.GetPreviousSiblingElement(prev)
+            except Exception:
+                pass
+
+        val = ""
+        try:
+            vp = el.GetCurrentPattern(UIA_VALUE_PATTERN)
+            if vp:
+                iface = getattr(UIA, "IUIAutomationValuePattern", None)
+                if iface is not None and hasattr(vp, "QueryInterface"):
+                    vp = vp.QueryInterface(iface)
+                val = self._clean(getattr(vp, "CurrentValue", "") or "")
+        except Exception:
+            val = ""
+        if not val:
+            txt = self._clean(self._extract_text_pattern_only(el, UIA, prefer_visible=True))
+            if txt and len(txt) <= 160:
+                val = txt
+        return (name or "Text box"), val[:160]
+
+    def focused_edit_context(self) -> EditFocusContext:
+        """Inspect ONLY the current keyboard focus (caret) to determine whether the user is inside
+        an editable field/editor and whether text is selected inside it (pure keyboard/caret check;
+        never uses mouse hover)."""
+        try:
+            hwnd, _cls, _title, proc = self._get_foreground()
+        except Exception:
+            return EditFocusContext(hwnd=0, is_editable=False)
+        if not hwnd or not self.available():
+            return EditFocusContext(hwnd=hwnd or 0, is_editable=False)
+        with per_monitor_dpi():
+            try:
+                uia, UIA = self.backend._client()
+                if not hasattr(uia, "GetFocusedElement"):
+                    return EditFocusContext(hwnd=hwnd, is_editable=False)
+                cur = uia.GetFocusedElement()
+                walker = uia.RawViewWalker
+                editable_el = None
+                for _ in range(4):
+                    if not cur:
+                        break
+                    if self._is_element_editable(cur, UIA, proc_name=proc):
+                        editable_el = cur
+                        break
+                    cur = walker.GetParentElement(cur) if hasattr(walker, "GetParentElement") else None
+                if editable_el is None:
+                    return EditFocusContext(hwnd=hwnd, is_editable=False)
+                sel_text = ""
+                try:
+                    tp = self.backend._text_pattern(editable_el, UIA)
+                    if tp is not None:
+                        sels = tp.GetSelection()
+                        if sels and int(getattr(sels, "Length", 0) or 0) > 0:
+                            sel_text = (sels.GetElement(0).GetText(4000) or "").strip()
+                except Exception:
+                    sel_text = ""
+                purpose, cur_val = self._describe_editable_purpose(editable_el, walker, UIA)
+                try:
+                    r = self.backend._rect(editable_el)
+                except Exception:
+                    r = (0, 0, 0, 0)
+                return EditFocusContext(
+                    hwnd=hwnd,
+                    is_editable=True,
+                    has_selection=bool(sel_text),
+                    selected_text=sel_text,
+                    control_name=purpose,
+                    current_value=cur_val,
+                    rect=r,
+                )
+            except Exception as e:
+                logging.debug(f"focused_edit_context failed: {e!r}")
+                return EditFocusContext(hwnd=hwnd, is_editable=False)
+
+    @staticmethod
+    def _click_focus_point(hwnd: int, rect: Rect) -> None:
+        """Left-click a safe focus point inside ``rect`` (physical coordinates, per-monitor DPI)."""
+        if width(rect) <= 0 or height(rect) <= 0:
+            return
+        try:
+            import ctypes
+
+            cx = (rect[0] + rect[2]) // 2
+            cy = (rect[1] + rect[3]) // 2
+            u32 = ctypes.windll.user32
+            if hwnd:
+                try:
+                    if u32.GetForegroundWindow() != hwnd:
+                        u32.SetForegroundWindow(hwnd)
+                        time.sleep(0.04)
+                except Exception:
+                    pass
+            u32.SetCursorPos(int(cx), int(cy))
+            time.sleep(0.02)
+            u32.mouse_event(0x0002, 0, 0, 0, 0)
+            time.sleep(0.02)
+            u32.mouse_event(0x0004, 0, 0, 0, 0)
+        except Exception:
+            pass
+
+    def focus_section(self, hwnd: int, section: WindowSection) -> bool:
+        """Move UIA/keyboard focus into numbered ``section`` (e.g. 'focus section 2')."""
+        if not hwnd or section is None:
+            return False
+        if not self.available():
+            return True
+        with per_monitor_dpi():
+            try:
+                uia, UIA = self.backend._client()
+                top = uia.ElementFromHandle(hwnd)
+                if not top:
+                    return False
+                kind_to_types = {
+                    "document": (UIA_DOCUMENT,),
+                    "editor": (UIA_EDIT, UIA_DOCUMENT),
+                    "list": (UIA_LIST, UIA_DATA_GRID, UIA_TABLE),
+                    "tree": (UIA_TREE,),
+                    "menu": (UIA_MENU_BAR,),
+                    "popup_menu": (UIA_MENU,),
+                    "toolbar": (UIA_TOOLBAR,),
+                    "tabs": (UIA_TAB,),
+                    "form": (UIA_EDIT, UIA_COMBO_BOX, UIA_BUTTON),
+                }
+                target_types = kind_to_types.get(section.kind, (UIA_DOCUMENT, UIA_EDIT, UIA_LIST, UIA_TREE))
+                best_el = None
+                best_dist = 10**9
+                sr = section.rect
+                scx = (sr[0] + sr[2]) // 2 if width(sr) > 0 else 0
+                scy = (sr[1] + sr[3]) // 2 if height(sr) > 0 else 0
+                if hasattr(uia, "CreatePropertyCondition") and hasattr(top, "FindAll"):
+                    for ctype in target_types:
+                        try:
+                            cond = uia.CreatePropertyCondition(UIA_CONTROL_TYPE_PROP, ctype)
+                            found = top.FindAll(UIA_TREE_SCOPE_SUBTREE, cond)
+                            for i in range(min(int(getattr(found, "Length", 0) or 0), 40)):
+                                el = found.GetElement(i)
+                                if bool(getattr(el, "CurrentIsOffscreen", False)):
+                                    continue
+                                r = self.backend._rect(el)
+                                if width(r) <= 0 or height(r) <= 0:
+                                    continue
+                                cx, cy = (r[0] + r[2]) // 2, (r[1] + r[3]) // 2
+                                dist = abs(cx - scx) + abs(cy - scy) if width(sr) > 0 else i
+                                if dist < best_dist:
+                                    best_dist = dist
+                                    best_el = el
+                        except Exception:
+                            continue
+                if best_el is not None and hasattr(best_el, "SetFocus"):
+                    try:
+                        best_el.SetFocus()
+                        logging.info(f"Focused section {section.index} ({section.title}) via UIA SetFocus.")
+                        return True
+                    except Exception:
+                        pass
+                # Safe fallback: click near top-left interior of section rect if real window
+                if self._foreground_info is None and width(sr) > 20 and height(sr) > 20:
+                    safe_r = (sr[0] + 12, sr[1] + 12, sr[0] + 24, sr[1] + 24)
+                    self._click_focus_point(hwnd, safe_r)
+                return True
+            except Exception as e:
+                logging.debug(f"focus_section failed: {e!r}")
+                return False
+
+    def _collect_editable_elements(
+        self, top, uia, UIA, proc_name: str, section: Optional[WindowSection] = None
+    ) -> List[Tuple[object, Rect]]:
+        """Collect all visible, enabled, writable editable elements in ``top`` (optionally scoped
+        to ``section.rect``), preferring page form fields over browser address bar."""
+        scope_root = top
+        if is_browser_process(proc_name):
+            doc, _url = self._find_browser_document(top, uia, UIA)
+            if doc is not None and doc is not top:
+                scope_root = doc
+
+        candidates: List[Tuple[object, Rect]] = []
+        seen_rects: set = set()
+
+        def collect_from(root) -> None:
+            if hasattr(uia, "CreatePropertyCondition") and hasattr(root, "FindAll"):
+                for ctype in (UIA_EDIT, UIA_COMBO_BOX, UIA_DOCUMENT):
+                    try:
+                        cond = uia.CreatePropertyCondition(UIA_CONTROL_TYPE_PROP, ctype)
+                        found = root.FindAll(UIA_TREE_SCOPE_SUBTREE, cond)
+                        for i in range(min(int(getattr(found, "Length", 0) or 0), 80)):
+                            el = found.GetElement(i)
+                            if not self._is_element_editable(el, UIA, proc_name=proc_name):
+                                continue
+                            r = self.backend._rect(el)
+                            if width(r) <= 2 or height(r) <= 2:
+                                continue
+                            if section is not None and width(section.rect) > 0 and height(section.rect) > 0:
+                                cx, cy = (r[0] + r[2]) // 2, (r[1] + r[3]) // 2
+                                if not _point_in_rect((cx, cy), section.rect, pad=16):
+                                    continue
+                            if r in seen_rects:
+                                continue
+                            seen_rects.add(r)
+                            candidates.append((el, r))
+                    except Exception:
+                        continue
+
+        collect_from(scope_root)
+        # If browser document had no editable fields and no section filter, allow browser chrome inputs
+        if not candidates and scope_root is not top and section is None:
+            collect_from(top)
+        # Order top-to-bottom, left-to-right for predictable form traversal
+        candidates.sort(key=lambda item: (item[1][1] // 16, item[1][0]))
+        return candidates
+
+    def focus_next_editable(
+        self,
+        hwnd: int,
+        reverse: bool = False,
+        section: Optional[WindowSection] = None,
+        index: Optional[int] = None,
+    ) -> Optional[EditFocusContext]:
+        """Move keyboard focus/caret to the next (or previous, or 1-based ``index``) editable
+        field in ``hwnd`` (optionally scoped to ``section``) and return its ``EditFocusContext``
+        with the edit box's human-readable purpose."""
+        if not hwnd or not self.available():
+            return None
+        try:
+            _h, _cls, _title, proc = self._get_foreground()
+        except Exception:
+            proc = ""
+        with per_monitor_dpi():
+            try:
+                uia, UIA = self.backend._client()
+                top = uia.ElementFromHandle(hwnd)
+                if not top:
+                    return None
+                walker = uia.RawViewWalker
+                editables = self._collect_editable_elements(top, uia, UIA, proc, section=section)
+                if not editables:
+                    return None
+
+                total = len(editables)
+                if index is not None:
+                    target_idx = (total - 1) if index == -1 else max(0, min(total - 1, index - 1))
+                else:
+                    cur_idx: Optional[int] = None
+                    try:
+                        focused = uia.GetFocusedElement() if hasattr(uia, "GetFocusedElement") else None
+                        if focused is not None:
+                            fr = self.backend._rect(focused)
+                            for i, (el, r) in enumerate(editables):
+                                if r == fr or el is focused:
+                                    cur_idx = i
+                                    break
+                    except Exception:
+                        cur_idx = None
+                    if cur_idx is None:
+                        key = (hwnd, section.index if section else 0)
+                        prev_idx = self._last_edit_index.get(key)
+                        if prev_idx is None:
+                            target_idx = (total - 1) if reverse else 0
+                        else:
+                            target_idx = (prev_idx - 1) % total if reverse else (prev_idx + 1) % total
+                    else:
+                        target_idx = (cur_idx - 1) % total if reverse else (cur_idx + 1) % total
+
+                target_el, target_rect = editables[target_idx]
+                self._last_edit_index[(hwnd, section.index if section else 0)] = target_idx
+
+                focused_ok = False
+                if hasattr(target_el, "SetFocus"):
+                    try:
+                        target_el.SetFocus()
+                        focused_ok = True
+                    except Exception:
+                        focused_ok = False
+                if not focused_ok and self._foreground_info is None:
+                    self._click_focus_point(hwnd, target_rect)
+
+                purpose, cur_val = self._describe_editable_purpose(target_el, walker, UIA)
+                return EditFocusContext(
+                    hwnd=hwnd,
+                    is_editable=True,
+                    control_name=purpose,
+                    current_value=cur_val,
+                    rect=target_rect,
+                    index=target_idx + 1,
+                    total=total,
+                )
+            except Exception as e:
+                logging.debug(f"focus_next_editable failed: {e!r}")
+                return None
+
+    def scrollable_context_rect(
+        self, hwnd: int, active_section: Optional[WindowSection] = None
+    ) -> Tuple[Rect, bool]:
+        """Return ``(rect, is_inner_scrollable)`` for context-aware scrolling in ANY focused window:
+        1. If the currently focused UIA element (or an ancestor inside ``hwnd``) implements
+           ``ScrollPattern`` and is scrollable (e.g. an inner iframe, Outlook email list vs reading
+           pane, File Explorer tree vs file list, modal dialog), return that inner container's rect.
+        2. Otherwise return ``active_section.rect`` when a section was focused.
+        3. Otherwise fall back to the window's primary document/window rect."""
+        fallback_r = (
+            active_section.rect
+            if (active_section is not None and width(active_section.rect) >= 80 and height(active_section.rect) >= 80)
+            else (self._window_rect(hwnd) or (0, 0, 0, 0) if hwnd else (0, 0, 0, 0))
+        )
+        if not hwnd or not self.available():
+            return fallback_r, False
+        with per_monitor_dpi():
+            try:
+                uia, UIA = self.backend._client()
+                walker = uia.RawViewWalker
+                if hasattr(uia, "GetFocusedElement"):
+                    cur = uia.GetFocusedElement()
+                    for _ in range(16):
+                        if not cur:
+                            break
+                        try:
+                            sp = cur.GetCurrentPattern(UIA_SCROLL_PATTERN)
+                            if sp:
+                                iface = getattr(UIA, "IUIAutomationScrollPattern", None)
+                                if iface is not None and hasattr(sp, "QueryInterface"):
+                                    sp = sp.QueryInterface(iface)
+                                v_ok = bool(getattr(sp, "CurrentVerticallyScrollable", False))
+                                h_ok = bool(getattr(sp, "CurrentHorizontallyScrollable", False))
+                                if v_ok or h_ok:
+                                    r = self.backend._rect(cur)
+                                    if width(r) >= 80 and height(r) >= 80:
+                                        return r, True
+                        except Exception:
+                            pass
+                        cur = walker.GetParentElement(cur) if hasattr(walker, "GetParentElement") else None
+            except Exception as e:
+                logging.debug(f"scrollable_context_rect failed: {e!r}")
+        return fallback_r, False
 
     def browser_navigation_context(self) -> Tuple[int, bool, bool]:
         """Return ``(hwnd, is_browser, has_selection)`` for the currently focused window so

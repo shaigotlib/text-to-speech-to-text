@@ -132,6 +132,241 @@ NOTICE_BROWSER_SELECT_NOT_FOUND = {
     LANG_EN: "Couldn't find that text to select.",
     LANG_HE: "לא נמצא הטקסט לבחירה.",
 }
+NOTICE_WRITING_STARTED = {
+    LANG_EN: "Writing.",
+    LANG_HE: "כותב.",
+}
+NOTICE_WRITING_HEBREW = {
+    LANG_EN: "Writing in Hebrew.",
+    LANG_HE: "כותב בעברית.",
+}
+NOTICE_WRITING_ENGLISH = {
+    LANG_EN: "Writing in English.",
+    LANG_HE: "כותב באנגלית.",
+}
+NOTICE_STOPPED_WRITING = {
+    LANG_EN: "Stopped writing. Still listening.",
+    LANG_HE: "הפסקתי לכתוב. ממשיך להקשיב.",
+}
+NOTICE_NOT_IN_EDITABLE = {
+    LANG_EN: "No editable field is focused. Say 'next to edit' to move into one.",
+    LANG_HE: "אין שדה עריכה בפוקוס. אמור 'הבא לערוך' כדי לעבור לשדה עריכה.",
+}
+NOTICE_NO_EDITABLE_FIELDS = {
+    LANG_EN: "There are no editable fields in this window.",
+    LANG_HE: "אין שדות לעריכה בחלון הזה.",
+}
+NOTICE_NO_SELECTED_TEXT = {
+    LANG_EN: "Please select text inside an editable field first.",
+    LANG_HE: "יש לסמן טקסט בתוך שדה עריכה תחילה.",
+}
+PROMPT_REPLACE_TRANSLATION = {
+    LANG_EN: "Replace with the translation?",
+    LANG_HE: "להחליף לתרגום?",
+}
+NOTICE_REPLACED = {
+    LANG_EN: "Replaced.",
+    LANG_HE: "הוחלף.",
+}
+NOTICE_KEPT_ORIGINAL = {
+    LANG_EN: "Kept original text.",
+    LANG_HE: "הטקסט המקורי נשמר.",
+}
+NOTICE_CANCELLED = {
+    LANG_EN: "Cancelled.",
+    LANG_HE: "בוטל.",
+}
+NOTICE_LLM_NOT_INSTALLED = {
+    LANG_EN: "Local language model is not installed. Please install the diagram-reading component.",
+    LANG_HE: "מודל השפה המקומי אינו מותקן.",
+}
+PROMPT_CMD_OR_WRITE = {
+    LANG_EN: "Should I run that as a command, or write it as text? Say command, write, or cancel.",
+    LANG_HE: "האם לבצע את זה כפקודה או לכתוב את זה כטקסט? אמור פקודה, כתוב, או בטל.",
+}
+
+
+def _clean_spoken_cmd(text: str) -> str:
+    s = re.sub(r"[\u0591-\u05c7\u200e\u200f\u202a-\u202e\ufeff]", "", text or "")
+    s = re.sub(r"[.,!?;:\"'״׳…\-]+", " ", s)
+    return " ".join(s.split()).strip()
+
+
+def match_spoken_describe_window(text: str) -> bool:
+    """True for 'describe the focused window' / 'תאר את החלון שבפוקוס' (incl. 'שבפוסט')."""
+    cleaned = _clean_spoken_cmd(text)
+    if not cleaned:
+        return False
+    return bool(
+        re.match(
+            r"^(?:(?:please|can\s+you)\s+)?(?:describe|overview(?:\s+of)?)\s+(?:this|the)(?:\s+focused|\s+active|\s+current)?\s+windows?(?:\s+please)?$|"
+            r"^(?:בבקשה\s+)?(?:תאר|תתאר)\s+(?:לי\s+)?(?:את\s+)?ה?חלון(?:\s+(?:שבפוקוס|שבפוסט|הפעיל|הנוכחי|הזה))?(?:\s+בבקשה)?$",
+            cleaned,
+            re.I,
+        )
+    )
+
+
+def match_spoken_playback_nav(text: str) -> Optional[tuple]:
+    """Match spoken playback commands while actively reading/paused:
+    - ('forward', N) for 'forward', 'forward forward forward', 'forward 3', 'קדימה קדימה', ...
+    - ('backward', N) for 'backward', 'backword', 'back', 'אחורה אחורה', ...
+    - ('faster', 1) for 'faster', 'מהר יותר'
+    - ('slower', 1) for 'slower', 'slover', 'לאט יותר'
+    Returns None if not a playback command."""
+    cleaned = _clean_spoken_cmd(text)
+    if not cleaned:
+        return None
+    low = cleaned.lower()
+
+    if re.match(
+        r"^(?:please\s+)?(?:(?:read|speak|talk|go)\s+)?(?:faster|speed\s+up)(?:\s+please)?$|"
+        r"^(?:בבקשה\s+)?(?:(?:קרא|תקרא|דבר|תדבר)\s+)?(?:מהר\s+יותר|יותר\s+מהר|הגבר\s+מהירות)(?:\s+בבקשה)?$",
+        low,
+    ):
+        return ("faster", 1)
+    if re.match(
+        r"^(?:please\s+)?(?:(?:read|speak|talk|go)\s+)?(?:slower|slover|slow\s+down)(?:\s+please)?$|"
+        r"^(?:בבקשה\s+)?(?:(?:קרא|תקרא|דבר|תדבר)\s+)?(?:לאט\s+יותר|יותר\s+לאט|האט\s+מהירות)(?:\s+בבקשה)?$",
+        low,
+    ):
+        return ("slower", 1)
+
+    # Repeated or counted forward/backward jumps: "forward forward forward", "קדימה קדימה", "back 3"
+    fwd_toks = {"forward", "forwards", "next", "קדימה"}
+    bwd_toks = {"backward", "backwards", "backword", "backwords", "back", "previous", "אחורה"}
+    tokens = [t for t in low.split() if t not in ("please", "בבקשה", "word", "words", "מילה", "מילים", "move", "skip", "jump", "go")]
+    if not tokens:
+        return None
+    if all(t in fwd_toks for t in tokens):
+        return ("forward", min(20, len(tokens)))
+    if all(t in bwd_toks for t in tokens):
+        return ("backward", min(20, len(tokens)))
+    if len(tokens) == 2 and tokens[0] in fwd_toks and tokens[1].isdigit():
+        n = int(tokens[1])
+        if 1 <= n <= 20:
+            return ("forward", n)
+    if len(tokens) == 2 and tokens[0] in bwd_toks and tokens[1].isdigit():
+        n = int(tokens[1])
+        if 1 <= n <= 20:
+            return ("backward", n)
+    return None
+
+
+def match_spoken_write_mode(text: str) -> Optional[tuple]:
+    """Match explicit dictation mode commands (English & Hebrew):
+    - ('stop_writing', None) for 'stop writing' / 'הפסק לכתוב'
+    - ('write_lang', 'he') for 'write in hebrew' / 'תכתוב בעברית'
+    - ('write_lang', 'en') for 'write in english' / 'תכתוב באנגלית'
+    - ('start_writing', None) for 'write' / 'start writing' / 'כתוב'"""
+    cleaned = _clean_spoken_cmd(text)
+    if not cleaned:
+        return None
+    low = cleaned.lower()
+    if re.match(
+        r"^(?:please\s+)?(?:stop|end|quit|finish)\s+(?:writing|dictating|typing)(?:\s+please)?$|"
+        r"^(?:בבקשה\s+)?(?:הפסק|תפסיק|עצור|תעצור)\s+(?:לכתוב|כתיבה|הכתבה)(?:\s+בבקשה)?$",
+        low,
+    ):
+        return ("stop_writing", None)
+    if re.match(
+        r"^(?:please\s+)?(?:write|type|dictate|switch(?:\s+writing)?(?:\s+to)?)\s+(?:in\s+|to\s+)?hebrew(?:\s+please)?$|"
+        r"^(?:בבקשה\s+)?(?:תכתוב|כתוב|לכתוב|עבור\s+לכתיבה)\s+בעברית(?:\s+בבקשה)?$",
+        low,
+    ):
+        return ("write_lang", LANG_HE)
+    if re.match(
+        r"^(?:please\s+)?(?:write|type|dictate|switch(?:\s+writing)?(?:\s+to)?)\s+(?:in\s+|to\s+)?english(?:\s+please)?$|"
+        r"^(?:בבקשה\s+)?(?:תכתוב|כתוב|לכתוב|עבור\s+לכתיבה)\s+באנגלית(?:\s+בבקשה)?$",
+        low,
+    ):
+        return ("write_lang", LANG_EN)
+    if re.match(
+        r"^(?:please\s+)?(?:start\s+)?(?:write|writing|dictate|dictating)(?:\s+please)?$|"
+        r"^(?:בבקשה\s+)?(?:(?:התחל|תתחיל)\s+לכתוב|כתוב|תכתוב)(?:\s+בבקשה)?$",
+        low,
+    ):
+        return ("start_writing", None)
+    return None
+
+
+def match_spoken_edit_nav(text: str) -> Optional[str]:
+    """Match 'next to edit' / 'הבא לערוך' -> 'next', and 'previous to edit' / 'הקודם לערוך' -> 'prev'."""
+    cleaned = _clean_spoken_cmd(text)
+    if not cleaned:
+        return None
+    low = cleaned.lower()
+    if re.match(
+        r"^(?:(?:please|go\s+to|move\s+to)\s+)?(?:the\s+)?next\s+(?:to\s+edit|edit(?:able)?(?:\s+(?:area|box|field))?|field|input|text\s*box)(?:\s+please)?$|"
+        r"^(?:בבקשה\s+)?(?:(?:עבור\s+ל|גש\s+ל)?(?:הבא\s+(?:לערוך|לעריכה)|ה?שדה\s+(?:ה?עריכה\s+)?ה?בא|אזור\s+עריכה\s+ה?בא))(?:\s+בבקשה)?$",
+        low,
+    ):
+        return "next"
+    if re.match(
+        r"^(?:(?:please|go\s+to|move\s+to)\s+)?(?:the\s+)?prev(?:ious)?\s+(?:to\s+edit|edit(?:able)?(?:\s+(?:area|box|field))?|field|input|text\s*box)(?:\s+please)?$|"
+        r"^(?:בבקשה\s+)?(?:(?:עבור\s+ל|גש\s+ל)?(?:הקודם\s+(?:לערוך|לעריכה)|ה?שדה\s+(?:ה?עריכה\s+)?ה?קודם|אזור\s+עריכה\s+ה?קודם))(?:\s+בבקשה)?$",
+        low,
+    ):
+        return "prev"
+    return None
+
+
+def match_spoken_text_edit_cmd(text: str) -> Optional[dict]:
+    """Match selected-text editing commands (English & Hebrew):
+    - spelling correction / תיקון שגיאות כתיב
+    - improve wording / שפר ניסוח
+    - translate [to hebrew|english] (without a section reference)"""
+    cleaned = _clean_spoken_cmd(text)
+    if not cleaned:
+        return None
+    low = cleaned.lower()
+    if re.match(
+        r"^(?:please\s+)?(?:spelling\s+correction|correct\s+(?:the\s+)?spelling|fix\s+(?:the\s+)?spelling|spell\s*check)(?:\s+please)?$|"
+        r"^(?:בבקשה\s+)?(?:תיקון\s+שגיאות\s+כתיב|תקן\s+(?:את\s+)?שגיאות\s+ה?כתיב|תקן\s+איות|בדיקת\s+איות)(?:\s+בבקשה)?$",
+        low,
+    ):
+        return {"cmd": "spelling"}
+    if re.match(
+        r"^(?:please\s+)?(?:improve\s+(?:the\s+)?(?:wording|wirding|phrasing|text)|better\s+wording|rephrase(?:\s+this|\s+the\s+text)?)(?:\s+please)?$|"
+        r"^(?:בבקשה\s+)?(?:שפר|תשפר|לשפר)\s+(?:את\s+)?ה?ניסוח(?:\s+בבקשה)?$",
+        low,
+    ):
+        return {"cmd": "improve"}
+    if re.match(
+        r"^(?:please\s+)?translate(?:\s+(?:this|the\s+(?:selected\s+)?text))?(?:\s+(?:to|into|in)\s+(hebrew|english))?(?:\s+please)?$|"
+        r"^(?:בבקשה\s+)?(?:תרגם|תתרגם|לתרגם)(?:\s+(?:את\s+)?(?:זה|ה?טקסט(?:\s+ה?מסומן)?))?(?:\s+(לעברית|לאנגלית))?(?:\s+בבקשה)?$",
+        low,
+    ):
+        t_lang = None
+        if re.search(r"\bhebrew\b|לעברית", low):
+            t_lang = LANG_HE
+        elif re.search(r"\benglish\b|לאנגלית", low):
+            t_lang = LANG_EN
+        return {"cmd": "translate_selection", "target_lang": t_lang}
+    return None
+
+
+def match_spoken_confirm(text: str) -> Optional[str]:
+    """Parse short confirmation replies: 'yes', 'no', 'command', 'write', '1', '2', '3'."""
+    cleaned = _clean_spoken_cmd(text).lower()
+    if not cleaned:
+        return None
+    toks = cleaned.split()
+    if any(t in ("cancel", "no", "nope", "dont", "keep", "לא", "בטל", "ביטול") for t in toks):
+        return "no"
+    if any(t in ("command", "run", "execute", "פקודה", "בצע", "תבצע") for t in toks):
+        return "command"
+    if any(t in ("write", "type", "text", "כתוב", "תכתוב", "טקסט") for t in toks):
+        return "write"
+    if any(t in ("1", "one", "first", "אחת", "אחד", "ראשון", "ראשונה") for t in toks):
+        return "1"
+    if any(t in ("2", "two", "second", "שתיים", "שניים", "שני", "שנייה", "שניה") for t in toks):
+        return "2"
+    if any(t in ("3", "three", "third", "שלוש", "שלושה", "שלישי", "שלישית") for t in toks):
+        return "3"
+    if any(t in ("yes", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm", "replace", "כן", "בטח", "אישור", "החלף", "תחליף") for t in toks):
+        return "yes"
+    return None
 
 _SPOKEN_BROWSER_BACK_RE = re.compile(
     r"^(?:please\s+)?(?:(?:click|go(?:\s+to)?)\s+)?(?:back(?:\s+page)?|previous\s+page|go\s+back|achora|akhora|ahora)(?:\s+please)?$|"
@@ -510,6 +745,12 @@ class ReadAloudService:
         self._link_yes_hooked = False
         self._link_yes_he_hooked = False
         self._link_nav_thread: Optional[threading.Thread] = None
+        self._replace_confirm_lock = threading.Lock()
+        self._replace_confirm_ev: Optional[threading.Event] = None
+        self._replace_confirm_yes = False
+        self._writing_mode = False
+        self._dictation_lang: Optional[str] = None
+        self._active_section = None
         if self._clipboard_watcher is None and isinstance(self.capturer, TextCapturer):
             from src.clipboard_watch import ClipboardImageWatcher
 
@@ -1474,13 +1715,59 @@ class ReadAloudService:
         supports_barge_in = "is_tts_speaking" in params
         return fn(stop_event, **kwargs), supports_barge_in
 
+    def _is_reading_active(self) -> bool:
+        """True when a document is currently being read aloud or paused mid-read."""
+        if not self._current_doc or self._current_doc.total_words == 0:
+            return False
+        try:
+            return bool(self.engine.is_speaking() or self.engine.is_paused())
+        except Exception:
+            return False
+
+    def _apply_verbal_speed_change(self, delta: int) -> None:
+        """Apply +1 (faster) or -1 (slower) speech speed immediately, continuing from current word."""
+        current_rate = self.engine.get_rate()
+        new_rate = max(-10, min(10, current_rate + delta))
+        self.engine.set_rate(new_rate)
+        logging.info(f"Verbal speech speed change: {current_rate} -> {new_rate}")
+        if self._current_doc and self._current_doc.total_words > 0:
+            try:
+                cur_idx = self.engine.get_current_word_index(self._current_doc)
+                self.engine.seek_and_play(self._current_doc, cur_idx)
+                self._set_current_doc(self._current_doc)
+            except Exception:
+                pass
+
+    def _announce_editable_field(self, edit_ctx, lang: str, section_num: Optional[int] = None) -> None:
+        """Speak the purpose (and current value, if any) of a newly focused editable field."""
+        purpose = (getattr(edit_ctx, "control_name", "") or "Text box").strip()
+        cur_val = (getattr(edit_ctx, "current_value", "") or "").strip()
+        idx = int(getattr(edit_ctx, "index", 0) or 0)
+        total = int(getattr(edit_ctx, "total", 0) or 0)
+        if lang == LANG_HE:
+            sec_part = f"סעיף {section_num}, " if section_num else ""
+            pos_part = f"שדה {idx} מתוך {total}: " if (idx and total > 1) else ""
+            val_part = f", מכיל כרגע: {cur_val}" if cur_val else ""
+            msg = f"{sec_part}{pos_part}{purpose}{val_part}."
+        else:
+            sec_part = f"Section {section_num}, " if section_num else ""
+            pos_part = f"Field {idx} of {total}: " if (idx and total > 1) else ""
+            val_part = f", currently contains: {cur_val}" if cur_val else ""
+            msg = f"{sec_part}{pos_part}{purpose}{val_part}."
+        self.engine.say_notice(msg)
+
     def _voice_listen_loop(self, snapshot, initial_lang: str, stop_event: threading.Event) -> None:
-        from src.window_assistant import NOTICE_STOP_LISTENING
+        from src.window_assistant import NOTICE_STOP_LISTENING, parse_section_command
+        from src.window_inspector import is_browser_process, parse_browser_select_instruction
 
         timeout_s = self._silence_timeout_s
         cue = getattr(self.engine, "cue", None)
         snapshot_box = [snapshot]
         refreshed_for_utterance = [False]
+        self._writing_mode = False
+        self._dictation_lang = None
+        self._active_section = None
+        pending_confirm: Optional[dict] = None
 
         def cue_start() -> None:
             fn = getattr(cue, "start", None)
@@ -1508,6 +1795,8 @@ class ReadAloudService:
             logging.info("Ctrl+Alt+L: voice barge-in detected; interrupting current speech.")
             self._cancel_pending_voice_answer()
             cue_stop()
+            # Keep _current_doc intact while interrupting so verbal 'forward'/'backward'/'faster'/'slower'
+            # spoken right over active speech can still act on the active reading!
             self.engine.stop()
 
         def on_speech_end() -> None:
@@ -1532,8 +1821,9 @@ class ReadAloudService:
             # Wait for the initial "Listening." / "מקשיב." announcement before opening the mic.
             self._wait_speech_finish(stop_event)
             while not stop_event.is_set():
-                lang = norm_lang(self._keyboard_language()) or initial_lang
+                lang = self._dictation_lang or norm_lang(self._keyboard_language()) or initial_lang
                 refreshed_for_utterance[0] = False
+                was_reading_before = self._is_reading_active()
                 res, supports_barge_in = self._listen_once_with_hooks(
                     stop_event, lang, timeout_s,
                     on_speech_end, on_transcribe_empty,
@@ -1544,6 +1834,7 @@ class ReadAloudService:
                     break
                 if res.status == "timeout":
                     cue_stop()
+                    self._writing_mode = False
                     timeout_lang = self._notice_lang(norm_lang(self._keyboard_language()) or lang)
                     logging.info(f"Ctrl+Alt+L: silence timeout reached; saying '{NOTICE_STOP_LISTENING[timeout_lang]}'.")
                     self.engine.say_notice(NOTICE_STOP_LISTENING[timeout_lang])
@@ -1552,144 +1843,538 @@ class ReadAloudService:
                     cue_stop()
                     logging.error(f"Ctrl+Alt+L: listening error: {res.error}")
                     break
-                if res.status == "speech" and res.text:
-                    spoken_q = res.text.strip()
-                    if _SPOKEN_STOP_LISTENING_RE.match(spoken_q):
-                        cue_stop()
-                        stop_lang = self._notice_lang(norm_lang(self._keyboard_language()) or res.language or lang)
-                        logging.info(f"Ctrl+Alt+L: spoken stop-listening command ({spoken_q!r}).")
-                        self.engine.stop()
-                        self.engine.say_notice(NOTICE_STOP_LISTENING[stop_lang])
-                        break
-                    if _SPOKEN_STOP_SPEECH_RE.match(spoken_q):
-                        cue_stop()
-                        logging.info(f"Ctrl+Alt+L: spoken stop-speech interrupt ({spoken_q!r}).")
-                        self.engine.stop()
-                        continue
+                if not (res.status == "speech" and res.text):
+                    continue
 
-                    from src.window_inspector import is_browser_process, parse_browser_select_instruction
+                spoken_q = res.text.strip()
+                spoken_is_he = any("\u0590" <= ch <= "\u05ff" for ch in spoken_q)
+                kb_now = norm_lang(self._keyboard_language())
+                notice_lang = self._notice_lang(
+                    LANG_HE if (kb_now == LANG_HE or spoken_is_he) else (res.language or lang)
+                )
 
-                    def _ensure_fresh_snapshot():
-                        if not refreshed_for_utterance[0]:
-                            try:
-                                fresh = self.window_inspector.inspect_focused(include_screenshot=True)
-                                if fresh is not None and fresh.has_content():
-                                    snapshot_box[0] = fresh
-                                    self._last_window_snapshot = fresh
-                                    refreshed_for_utterance[0] = True
-                            except Exception:
-                                pass
-                        return snapshot_box[0]
-
-                    def _spoken_notice_lang() -> str:
-                        spoken_is_he = any("\u0590" <= ch <= "\u05ff" for ch in spoken_q)
-                        kb_now = norm_lang(self._keyboard_language())
-                        return self._notice_lang(
-                            LANG_HE if (kb_now == LANG_HE or spoken_is_he) else (res.language or lang)
-                        )
-
-                    def _settle_after_notice() -> None:
-                        if supports_barge_in:
-                            if isinstance(self.engine, SpeechEngine):
-                                stop_event.wait(0.25)
-                        else:
-                            self._wait_speech_finish(stop_event)
-
-                    browser_dir = match_spoken_browser_nav(spoken_q)
-                    if browser_dir is not None:
-                        snap_now = _ensure_fresh_snapshot()
-                        if snap_now is not None and is_browser_process(getattr(snap_now, "process_name", "")):
-                            cue_stop()
-                            nav_lang = _spoken_notice_lang()
-                            logging.info(f"Ctrl+Alt+L: browser voice command ({spoken_q!r}) -> go {browser_dir}.")
-                            self._browser_nav_fn(snap_now.hwnd, browser_dir)
-                            if self._window_assistant is not None and hasattr(self._window_assistant, "reset_session"):
-                                self._window_assistant.reset_session()
-                            notice = NOTICE_BROWSER_BACK[nav_lang] if browser_dir == "back" else NOTICE_BROWSER_FORWARD[nav_lang]
-                            self.engine.say_notice(notice)
-                            _settle_after_notice()
-                            continue
-
-                    scroll_cmd = match_spoken_browser_scroll(spoken_q)
-                    if scroll_cmd is not None:
-                        snap_now = _ensure_fresh_snapshot()
-                        if snap_now is not None and is_browser_process(getattr(snap_now, "process_name", "")):
-                            cue_stop()
-                            scroll_dir, scroll_amount = scroll_cmd
-                            scroll_lang = _spoken_notice_lang()
-                            doc_regs = [r for r in getattr(snap_now, "regions", []) if getattr(r, "kind", "") == "document"]
-                            doc_rect = (
-                                max(doc_regs, key=lambda r: max(0, r.rect[2] - r.rect[0]) * max(0, r.rect[3] - r.rect[1])).rect
-                                if doc_regs
-                                else getattr(snap_now, "rect", None)
-                            )
-                            logging.info(
-                                f"Ctrl+Alt+L: browser voice scroll ({spoken_q!r}) -> {scroll_dir} ({scroll_amount})."
-                            )
-                            self._browser_scroll_fn(snap_now.hwnd, scroll_dir, scroll_amount, doc_rect)
-                            if self._window_assistant is not None and hasattr(self._window_assistant, "reset_session"):
-                                self._window_assistant.reset_session()
-                            self.engine.say_notice(NOTICE_BROWSER_SCROLL[scroll_dir][scroll_lang])
-                            _settle_after_notice()
-                            continue
-
-                    select_spec = parse_browser_select_instruction(spoken_q)
-                    if select_spec is not None:
-                        snap_now = _ensure_fresh_snapshot()
-                        if snap_now is not None and is_browser_process(getattr(snap_now, "process_name", "")):
-                            cue_stop()
-                            sel_lang = _spoken_notice_lang()
-                            logging.info(
-                                f"Ctrl+Alt+L: browser voice text selection ({spoken_q!r}) -> {select_spec}."
-                            )
-                            select_fn = self._browser_select_fn or getattr(self.window_inspector, "select_browser_text", None)
-                            sel_res = select_fn(snap_now.hwnd, spoken_q) if callable(select_fn) else None
-                            if sel_res is not None and getattr(sel_res, "ok", False):
-                                if getattr(sel_res, "reason", "") == "cleared":
-                                    self.engine.say_notice(NOTICE_BROWSER_SELECTION_CLEARED[sel_lang])
-                                else:
-                                    self.engine.say_notice(NOTICE_BROWSER_SELECTED[sel_lang])
-                            else:
-                                self.engine.say_notice(NOTICE_BROWSER_SELECT_NOT_FOUND[sel_lang])
-                            _settle_after_notice()
-                            continue
-
-                    reply_lang = norm_lang(self._keyboard_language()) or res.language or lang
-                    logging.info(f"Ctrl+Alt+L request ({res.language} -> {reply_lang}): {spoken_q[:80]!r}")
-                    ans_cancel = threading.Event()
-                    with self._listen_lock:
-                        self._voice_answer_cancel = ans_cancel
-                    cue_start()
-                    try:
-                        if not refreshed_for_utterance[0]:
+                def _ensure_fresh_snapshot():
+                    if not refreshed_for_utterance[0]:
+                        try:
                             fresh = self.window_inspector.inspect_focused(include_screenshot=True)
                             if fresh is not None and fresh.has_content():
                                 snapshot_box[0] = fresh
                                 self._last_window_snapshot = fresh
-                        answer = self.window_assistant.answer_request(
-                            snapshot_box[0],
-                            spoken_q,
-                            language=reply_lang,
-                            cancelled=lambda: stop_event.is_set() or ans_cancel.is_set(),
-                        )
-                    finally:
-                        cue_stop()
-                        with self._listen_lock:
-                            if self._voice_answer_cancel is ans_cancel:
-                                self._voice_answer_cancel = None
-                    if answer and not stop_event.is_set() and not ans_cancel.is_set():
-                        # Keep the thinking cue during Hebrew audio prep if needed, stopping once
-                        # speech begins; keep mic listening for voice barge-in and hotkeys active.
-                        self._read_text(answer, play_cue=True)
-                        if supports_barge_in:
-                            if isinstance(self.engine, SpeechEngine):
-                                stop_event.wait(0.25)
+                                refreshed_for_utterance[0] = True
+                        except Exception:
+                            pass
+                    return snapshot_box[0]
+
+                def _settle_after_notice() -> None:
+                    if supports_barge_in:
+                        if isinstance(self.engine, SpeechEngine):
+                            stop_event.wait(0.25)
+                    else:
+                        self._wait_speech_finish(stop_event)
+
+                def _execute_section_action(snap_now, sec_cmd: dict, reply_lang: str) -> None:
+                    act = sec_cmd["action"]
+                    sec_num = sec_cmd["section"]
+                    if act == "focus":
+                        sec, total = self.window_assistant.resolve_section(snap_now, sec_num)
+                        if sec is None:
+                            msg = (
+                                f"יש רק {total} סעיפים בחלון הזה." if reply_lang == LANG_HE else f"There are only {total} sections in this window."
+                            )
+                            self.engine.say_notice(msg)
                         else:
+                            focus_fn = getattr(self.window_inspector, "focus_section", None)
+                            if callable(focus_fn):
+                                focus_fn(snap_now.hwnd, sec)
+                            self._active_section = sec
+                            msg = (
+                                f"מתמקד בסעיף {sec.index}: {sec.title}."
+                                if reply_lang == LANG_HE
+                                else f"Focused on section {sec.index}: {sec.title}."
+                            )
+                            self.engine.say_notice(msg)
+                        _settle_after_notice()
+                        return
+                    if act == "edit_in_section":
+                        sec, total = self.window_assistant.resolve_section(snap_now, sec_num)
+                        if sec is None:
+                            msg = (
+                                f"יש רק {total} סעיפים בחלון הזה." if reply_lang == LANG_HE else f"There are only {total} sections in this window."
+                            )
+                            self.engine.say_notice(msg)
+                        else:
+                            self._active_section = sec
+                            nav_fn = getattr(self.window_inspector, "focus_next_editable", None)
+                            edit_ctx = nav_fn(snap_now.hwnd, section=sec, index=sec_cmd.get("field_index", 1)) if callable(nav_fn) else None
+                            if edit_ctx is not None:
+                                self._announce_editable_field(edit_ctx, reply_lang, section_num=sec.index)
+                            else:
+                                msg = (
+                                    f"אין שדות לעריכה בסעיף {sec.index}."
+                                    if reply_lang == LANG_HE
+                                    else f"There are no editable fields in section {sec.index}."
+                                )
+                                self.engine.say_notice(msg)
+                        _settle_after_notice()
+                        return
+                    if act == "read":
+                        txt, _ok = self.window_assistant.read_section(snap_now, sec_num, language=reply_lang)
+                        if txt:
+                            self._read_text(txt, play_cue=True)
+                            _settle_after_notice()
+                        return
+                    if act == "translate":
+                        t_lang = sec_cmd.get("target_lang") or norm_lang(self._keyboard_language())
+                        if t_lang == LANG_HE and not self.engine.has_hebrew_voice():
+                            self.engine.say_notice(NOTICE_NO_HEBREW_VOICE)
+                            _settle_after_notice()
+                            return
+                        cue_start()
+                        try:
+                            txt, _ok = self.window_assistant.translate_section(
+                                snap_now, sec_num, target_lang=t_lang, notice_lang=reply_lang
+                            )
+                        finally:
+                            cue_stop()
+                        if txt:
+                            self._read_text(txt, play_cue=True)
+                            _settle_after_notice()
+                        return
+                    if act == "summarize":
+                        cue_start()
+                        try:
+                            txt, _ok = self.window_assistant.summarize_section(
+                                snap_now, sec_num, language=reply_lang, cancelled=lambda: stop_event.is_set()
+                            )
+                        finally:
+                            cue_stop()
+                        if txt:
+                            self._read_text(txt, play_cue=True)
+                            _settle_after_notice()
+                        return
+                    if act == "describe_images":
+                        cue_start()
+                        try:
+                            txt, _ok = self.window_assistant.describe_section_images(
+                                snap_now, sec_num, language=reply_lang, cancelled=lambda: stop_event.is_set()
+                            )
+                        finally:
+                            cue_stop()
+                        if txt:
+                            self._read_text(txt, play_cue=True)
+                            _settle_after_notice()
+                        return
+
+                # 0. Stop listening always wins immediately (even in writing mode or confirmation)
+                if _SPOKEN_STOP_LISTENING_RE.match(spoken_q):
+                    cue_stop()
+                    self._writing_mode = False
+                    pending_confirm = None
+                    stop_lang = self._notice_lang(kb_now or res.language or lang)
+                    logging.info(f"Ctrl+Alt+L: spoken stop-listening command ({spoken_q!r}).")
+                    self.engine.stop()
+                    self.engine.say_notice(NOTICE_STOP_LISTENING[stop_lang])
+                    break
+
+                # 1. Pending confirmation resolution (replace translation / word choice / cmd vs write / guess)
+                if pending_confirm is not None:
+                    cue_stop()
+                    p_item = pending_confirm
+                    pending_confirm = None
+                    conf = match_spoken_confirm(spoken_q)
+                    ptype = p_item["type"]
+                    if ptype == "replace_translation":
+                        if conf == "yes":
+                            if hasattr(self.capturer, "replace_selected_text"):
+                                self.capturer.replace_selected_text(p_item["translated"])
+                            self.engine.say_notice(NOTICE_REPLACED[notice_lang])
+                        else:
+                            self.engine.say_notice(NOTICE_KEPT_ORIGINAL[notice_lang])
+                        _settle_after_notice()
+                        continue
+                    if ptype == "word_choice":
+                        options = p_item["options"]
+                        chosen = None
+                        if conf in ("1", "2", "3"):
+                            idx_opt = int(conf) - 1
+                            if 0 <= idx_opt < len(options):
+                                chosen = options[idx_opt]
+                        elif conf == "no":
+                            self.engine.say_notice(NOTICE_CANCELLED[notice_lang])
+                            _settle_after_notice()
+                            continue
+                        else:
+                            # Allow repeating one of the offered options directly
+                            low_sq = _clean_spoken_cmd(spoken_q).lower()
+                            for opt in options:
+                                if _clean_spoken_cmd(opt).lower() == low_sq:
+                                    chosen = opt
+                                    break
+                        if chosen is not None:
+                            if hasattr(self.capturer, "insert_text"):
+                                self.capturer.insert_text(chosen + " ")
+                            self.engine.say_notice(chosen)
+                        else:
+                            self.engine.say_notice(NOTICE_CANCELLED[notice_lang])
+                        _settle_after_notice()
+                        continue
+                    if ptype == "guess_confirm":
+                        if conf == "yes":
+                            snap_now = _ensure_fresh_snapshot()
+                            _execute_section_action(snap_now, p_item["action"], notice_lang)
+                        else:
+                            self.engine.say_notice(NOTICE_CANCELLED[notice_lang])
+                            _settle_after_notice()
+                        continue
+                    if ptype == "cmd_or_write":
+                        if conf == "write":
+                            if hasattr(self.capturer, "insert_text"):
+                                self.capturer.insert_text(p_item["text"] + " ")
+                            continue
+                        if conf == "no":
+                            self.engine.say_notice(NOTICE_CANCELLED[notice_lang])
+                            _settle_after_notice()
+                            continue
+                        if conf == "command":
+                            # Fall through and execute p_item["text"] as a command below!
+                            spoken_q = p_item["text"]
+                            spoken_is_he = any("\u0590" <= ch <= "\u05ff" for ch in spoken_q)
+                            notice_lang = self._notice_lang(
+                                LANG_HE if (kb_now == LANG_HE or spoken_is_he) else (res.language or lang)
+                            )
+                        else:
+                            self.engine.say_notice(NOTICE_CANCELLED[notice_lang])
+                            _settle_after_notice()
+                            continue
+
+                # 2. Spoken stop-speech interrupt
+                if _SPOKEN_STOP_SPEECH_RE.match(spoken_q):
+                    cue_stop()
+                    logging.info(f"Ctrl+Alt+L: spoken stop-speech interrupt ({spoken_q!r}).")
+                    self.engine.stop()
+                    continue
+
+                # 3. Verbal playback controls while actively reading/paused (forward/backward xN, faster/slower)
+                playback_cmd = match_spoken_playback_nav(spoken_q)
+                reading_now = was_reading_before or self._is_reading_active()
+                if playback_cmd is not None and reading_now and self._current_doc and self._current_doc.total_words > 0:
+                    cue_stop()
+                    pb_act, pb_count = playback_cmd
+                    logging.info(f"Ctrl+Alt+L: verbal playback command ({spoken_q!r}) -> {pb_act} x{pb_count}.")
+                    if pb_act == "forward":
+                        self._apply_word_navigation(pb_count)
+                    elif pb_act == "backward":
+                        self._apply_word_navigation(-pb_count)
+                    elif pb_act == "faster":
+                        self._apply_verbal_speed_change(+1)
+                    elif pb_act == "slower":
+                        self._apply_verbal_speed_change(-1)
+                    continue
+
+                # 4. Write-mode toggle & dictation language commands ('write', 'stop writing', 'write in Hebrew/English')
+                write_cmd = match_spoken_write_mode(spoken_q)
+                if write_cmd is not None:
+                    cue_stop()
+                    w_kind, w_lang = write_cmd
+                    if w_kind == "stop_writing":
+                        self._writing_mode = False
+                        logging.info("Ctrl+Alt+L: stopped writing mode (still listening).")
+                        self.engine.say_notice(NOTICE_STOPPED_WRITING[notice_lang])
+                        _settle_after_notice()
+                        continue
+                    edit_ctx_fn = getattr(self.window_inspector, "focused_edit_context", None)
+                    edit_ctx = edit_ctx_fn() if callable(edit_ctx_fn) else None
+                    if edit_ctx is not None and not edit_ctx.is_editable:
+                        self.engine.say_notice(NOTICE_NOT_IN_EDITABLE[notice_lang])
+                        _settle_after_notice()
+                        continue
+                    self._writing_mode = True
+                    if w_kind == "write_lang" and w_lang:
+                        self._dictation_lang = w_lang
+                        notice = NOTICE_WRITING_HEBREW[notice_lang] if w_lang == LANG_HE else NOTICE_WRITING_ENGLISH[notice_lang]
+                    else:
+                        notice = NOTICE_WRITING_STARTED[notice_lang]
+                    logging.info(f"Ctrl+Alt+L: writing mode ON (dictation_lang={self._dictation_lang or 'keyboard'}).")
+                    self.engine.say_notice(notice)
+                    _settle_after_notice()
+                    continue
+
+                # 5. Form editable-field navigation ('next to edit' / 'הבא לערוך', 'previous to edit' / 'הקודם לערוך')
+                edit_nav = match_spoken_edit_nav(spoken_q)
+                if edit_nav is not None:
+                    cue_stop()
+                    snap_now = _ensure_fresh_snapshot()
+                    nav_fn = getattr(self.window_inspector, "focus_next_editable", None)
+                    edit_ctx = nav_fn(snap_now.hwnd, reverse=(edit_nav == "prev")) if (snap_now and callable(nav_fn)) else None
+                    if edit_ctx is not None:
+                        self._announce_editable_field(edit_ctx, notice_lang)
+                    else:
+                        self.engine.say_notice(NOTICE_NO_EDITABLE_FIELDS[notice_lang])
+                    _settle_after_notice()
+                    continue
+
+                # 6. Selected-text editing commands ('spelling correction', 'improve wording', 'translate')
+                text_edit_cmd = match_spoken_text_edit_cmd(spoken_q)
+                if text_edit_cmd is not None:
+                    edit_ctx_fn = getattr(self.window_inspector, "focused_edit_context", None)
+                    edit_ctx = edit_ctx_fn() if callable(edit_ctx_fn) else None
+                    sel_txt = (edit_ctx.selected_text if (edit_ctx and edit_ctx.has_selection) else "")
+                    is_editable = bool(edit_ctx and edit_ctx.is_editable)
+                    if not sel_txt and hasattr(self.capturer, "get_selected_text"):
+                        try:
+                            sel_txt = self.capturer.get_selected_text() or ""
+                        except Exception:
+                            sel_txt = ""
+                    # If in writing_mode with NO selected text, ask whether user meant command or text!
+                    if self._writing_mode and not sel_txt:
+                        cue_stop()
+                        pending_confirm = {"type": "cmd_or_write", "text": spoken_q}
+                        self.engine.say_notice(PROMPT_CMD_OR_WRITE[notice_lang])
+                        _settle_after_notice()
+                        continue
+                    cmd_kind = text_edit_cmd["cmd"]
+                    if cmd_kind in ("spelling", "improve"):
+                        cue_stop()
+                        if not sel_txt or (edit_ctx is not None and not is_editable):
+                            self.engine.say_notice(NOTICE_NO_SELECTED_TEXT[notice_lang])
+                            _settle_after_notice()
+                            continue
+                        cue_start()
+                        try:
+                            if cmd_kind == "spelling":
+                                updated, err = self.window_assistant.correct_spelling(
+                                    sel_txt, cancelled=lambda: stop_event.is_set()
+                                )
+                            else:
+                                updated, err = self.window_assistant.improve_wording(
+                                    sel_txt, cancelled=lambda: stop_event.is_set()
+                                )
+                        finally:
+                            cue_stop()
+                        if err == "no_llm":
+                            self.engine.say_notice(NOTICE_LLM_NOT_INSTALLED[notice_lang])
+                        elif updated:
+                            if hasattr(self.capturer, "replace_selected_text"):
+                                self.capturer.replace_selected_text(updated)
+                            self._read_text(updated, play_cue=True)
+                        else:
+                            self.engine.say_notice(NOTICE_KEPT_ORIGINAL[notice_lang])
+                        _settle_after_notice()
+                        continue
+                    if cmd_kind == "translate_selection" and sel_txt:
+                        t_lang = text_edit_cmd.get("target_lang") or kb_now
+                        if t_lang == LANG_HE and not self.engine.has_hebrew_voice():
+                            cue_stop()
+                            self.engine.say_notice(NOTICE_NO_HEBREW_VOICE)
+                            _settle_after_notice()
+                            continue
+                        from src.translation import detect_text_language
+                        src_lang = detect_text_language(sel_txt)
+                        cue_start()
+                        try:
+                            if src_lang and src_lang != t_lang and self._translate_for_images:
+                                translated = self._translate_for_images(sel_txt, src_lang, t_lang)
+                            else:
+                                translated = sel_txt
+                        finally:
+                            cue_stop()
+                        if translated:
+                            self._read_text(translated, play_cue=True)
                             self._wait_speech_finish(stop_event)
+                            if is_editable and not stop_event.is_set():
+                                pending_confirm = {"type": "replace_translation", "translated": translated}
+                                self.engine.say_notice(PROMPT_REPLACE_TRANSLATION[notice_lang])
+                                _settle_after_notice()
+                        continue
+
+                # 7. Active writing mode (dictation into focused editable field!)
+                if self._writing_mode:
+                    edit_ctx_fn = getattr(self.window_inspector, "focused_edit_context", None)
+                    edit_ctx = edit_ctx_fn() if callable(edit_ctx_fn) else None
+                    if edit_ctx is not None and not edit_ctx.is_editable:
+                        cue_stop()
+                        self._writing_mode = False
+                        self.engine.say_notice(NOTICE_NOT_IN_EDITABLE[notice_lang])
+                        _settle_after_notice()
+                        continue
+                    # Disambiguate command-like utterances while writing (Requirement 4)
+                    looks_like_cmd = bool(
+                        parse_section_command(spoken_q)
+                        or match_spoken_describe_window(spoken_q)
+                        or match_spoken_browser_scroll(spoken_q)
+                        or match_spoken_browser_nav(spoken_q)
+                        or parse_browser_select_instruction(spoken_q)
+                    )
+                    if looks_like_cmd:
+                        cue_stop()
+                        pending_confirm = {"type": "cmd_or_write", "text": spoken_q}
+                        self.engine.say_notice(PROMPT_CMD_OR_WRITE[notice_lang])
+                        _settle_after_notice()
+                        continue
+                    # Low-confidence / unclear dictated word -> offer heard + max 2 close guesses (Requirement 3c)
+                    if getattr(res, "low_confidence", False):
+                        dict_lang = self._dictation_lang or kb_now
+                        cue_start()
+                        try:
+                            guesses = self.window_assistant.suggest_word_guesses(
+                                spoken_q, language=dict_lang, cancelled=lambda: stop_event.is_set()
+                            )
+                        finally:
+                            cue_stop()
+                        options = [spoken_q] + guesses[:2]
+                        pending_confirm = {"type": "word_choice", "options": options}
+                        if notice_lang == LANG_HE:
+                            opts_str = " ".join(f"אפשרות {i}: {o}." for i, o in enumerate(options, 1))
+                            nums = ", ".join(str(i) for i in range(1, len(options) + 1))
+                            self.engine.say_notice(f"לא הייתי בטוח. {opts_str} אמור {nums} או בטל.")
+                        else:
+                            opts_str = " ".join(f"Option {i}: {o}." for i, o in enumerate(options, 1))
+                            nums = ", ".join(str(i) for i in range(1, len(options) + 1))
+                            self.engine.say_notice(f"I wasn't sure. {opts_str} Say {nums}, or cancel.")
+                        _settle_after_notice()
+                        continue
+                    cue_stop()
+                    logging.info(f"Ctrl+Alt+L: dictating into editable field ({len(spoken_q)} chars).")
+                    if hasattr(self.capturer, "insert_text"):
+                        self.capturer.insert_text(spoken_q + " ")
+                    continue
+
+                # 8. "Describe the focused window" / "תאר את החלון שבפוקוס" (behaves like Ctrl+Alt+D)
+                if match_spoken_describe_window(spoken_q):
+                    snap_now = _ensure_fresh_snapshot()
+                    if snap_now is not None:
+                        cue_start()
+                        try:
+                            desc = self.window_assistant.describe_window(
+                                snap_now, language=notice_lang, cancelled=lambda: stop_event.is_set()
+                            )
+                        finally:
+                            cue_stop()
+                        if desc and not stop_event.is_set():
+                            self._read_text(desc, play_cue=True)
+                            _settle_after_notice()
+                    continue
+
+                # 9. Numbered section commands (read, translate, translate to HE/EN, summarize, images, focus, edit-in-section)
+                sec_cmd = parse_section_command(spoken_q)
+                if sec_cmd is not None:
+                    cue_stop()
+                    snap_now = _ensure_fresh_snapshot()
+                    if snap_now is not None:
+                        _execute_section_action(snap_now, sec_cmd, notice_lang)
+                    continue
+
+                # 10. Browser history navigation ('back' / 'forward' when NOT reading in a browser)
+                browser_dir = match_spoken_browser_nav(spoken_q)
+                if browser_dir is not None:
+                    snap_now = _ensure_fresh_snapshot()
+                    if snap_now is not None and is_browser_process(getattr(snap_now, "process_name", "")):
+                        cue_stop()
+                        logging.info(f"Ctrl+Alt+L: browser voice command ({spoken_q!r}) -> go {browser_dir}.")
+                        self._browser_nav_fn(snap_now.hwnd, browser_dir)
+                        if self._window_assistant is not None and hasattr(self._window_assistant, "reset_session"):
+                            self._window_assistant.reset_session()
+                        notice = NOTICE_BROWSER_BACK[notice_lang] if browser_dir == "back" else NOTICE_BROWSER_FORWARD[notice_lang]
+                        self.engine.say_notice(notice)
+                        _settle_after_notice()
+                        continue
+
+                # 11. Context-aware scrolling in ANY focused window (inner scrollable frame > active section > main pane)
+                scroll_cmd = match_spoken_browser_scroll(spoken_q)
+                if scroll_cmd is not None:
+                    snap_now = _ensure_fresh_snapshot()
+                    if snap_now is not None:
+                        cue_stop()
+                        scroll_dir, scroll_amount = scroll_cmd
+                        scroll_ctx_fn = getattr(self.window_inspector, "scrollable_context_rect", None)
+                        target_rect = None
+                        if callable(scroll_ctx_fn):
+                            try:
+                                ctx_rect, _is_inner = scroll_ctx_fn(snap_now.hwnd, active_section=self._active_section)
+                                if ctx_rect and (ctx_rect[2] - ctx_rect[0]) >= 80 and (ctx_rect[3] - ctx_rect[1]) >= 80:
+                                    target_rect = ctx_rect
+                            except Exception:
+                                target_rect = None
+                        if target_rect is None:
+                            if self._active_section is not None and (self._active_section.rect[2] - self._active_section.rect[0]) >= 80:
+                                target_rect = self._active_section.rect
+                            else:
+                                doc_regs = [r for r in getattr(snap_now, "regions", []) if getattr(r, "kind", "") == "document"]
+                                target_rect = (
+                                    max(doc_regs, key=lambda r: max(0, r.rect[2] - r.rect[0]) * max(0, r.rect[3] - r.rect[1])).rect
+                                    if doc_regs
+                                    else getattr(snap_now, "rect", None)
+                                )
+                        logging.info(
+                            f"Ctrl+Alt+L: context scroll ({spoken_q!r}) -> {scroll_dir} ({scroll_amount}) rect={target_rect}."
+                        )
+                        self._browser_scroll_fn(snap_now.hwnd, scroll_dir, scroll_amount, target_rect)
+                        if self._window_assistant is not None and hasattr(self._window_assistant, "reset_session"):
+                            self._window_assistant.reset_session()
+                        self.engine.say_notice(NOTICE_BROWSER_SCROLL[scroll_dir][notice_lang])
+                        _settle_after_notice()
+                        continue
+
+                # 12. Browser voice text selection
+                select_spec = parse_browser_select_instruction(spoken_q)
+                if select_spec is not None:
+                    snap_now = _ensure_fresh_snapshot()
+                    if snap_now is not None and is_browser_process(getattr(snap_now, "process_name", "")):
+                        cue_stop()
+                        logging.info(
+                            f"Ctrl+Alt+L: browser voice text selection ({spoken_q!r}) -> {select_spec}."
+                        )
+                        select_fn = self._browser_select_fn or getattr(self.window_inspector, "select_browser_text", None)
+                        sel_res = select_fn(snap_now.hwnd, spoken_q) if callable(select_fn) else None
+                        if sel_res is not None and getattr(sel_res, "ok", False):
+                            if getattr(sel_res, "reason", "") == "cleared":
+                                self.engine.say_notice(NOTICE_BROWSER_SELECTION_CLEARED[notice_lang])
+                            else:
+                                self.engine.say_notice(NOTICE_BROWSER_SELECTED[notice_lang])
+                        else:
+                            self.engine.say_notice(NOTICE_BROWSER_SELECT_NOT_FOUND[notice_lang])
+                        _settle_after_notice()
+                        continue
+
+                # 13. General focused-window Q&A (with guess-and-confirm when unclear!)
+                reply_lang = norm_lang(self._keyboard_language()) or res.language or lang
+                logging.info(f"Ctrl+Alt+L request ({res.language} -> {reply_lang}): {spoken_q[:80]!r}")
+                ans_cancel = threading.Event()
+                with self._listen_lock:
+                    self._voice_answer_cancel = ans_cancel
+                cue_start()
+                try:
+                    snap_now = _ensure_fresh_snapshot()
+                    answer = self.window_assistant.answer_request(
+                        snap_now,
+                        spoken_q,
+                        language=reply_lang,
+                        cancelled=lambda: stop_event.is_set() or ans_cancel.is_set(),
+                    )
+                    # If assistant couldn't understand, offer a best guess & ask for confirmation
+                    # (never execute a guess without confirmation!).
+                    from src.window_assistant import NOTICE_CLARIFY_REQUEST
+                    if answer == NOTICE_CLARIFY_REQUEST.get(reply_lang):
+                        guess_fn = getattr(self.window_assistant, "guess_unclear_command", None)
+                        guessed = guess_fn(snap_now, spoken_q, language=reply_lang) if callable(guess_fn) else None
+                        if guessed is not None:
+                            g_act, g_prompt = guessed
+                            pending_confirm = {"type": "guess_confirm", "action": g_act}
+                            answer = g_prompt
+                finally:
+                    cue_stop()
+                    with self._listen_lock:
+                        if self._voice_answer_cancel is ans_cancel:
+                            self._voice_answer_cancel = None
+                if answer and not stop_event.is_set() and not ans_cancel.is_set():
+                    self._read_text(answer, play_cue=True)
+                    _settle_after_notice()
         except Exception as e:
             logging.error(f"Ctrl+Alt+L listen loop failed: {e!r}")
         finally:
             cue_stop()
+            self._writing_mode = False
+            self._dictation_lang = None
             if self._window_assistant is not None and hasattr(self._window_assistant, "reset_session"):
                 self._window_assistant.reset_session()
             with self._listen_lock:
@@ -1753,15 +2438,30 @@ class ReadAloudService:
         self.engine.stop()
         return True
 
+    def _trigger_replace_confirm_yes(self) -> bool:
+        with self._replace_confirm_lock:
+            ev = self._replace_confirm_ev
+            if ev is None:
+                return False
+            self._replace_confirm_yes = True
+        ev.set()
+        self.engine.stop()
+        return True
+
     def on_link_confirm_yes_pressed(self) -> None:
-        """Pressed 'y' or 'Y' while walking browser links -> immediately click current link."""
+        """Pressed 'y' or 'Y' while walking browser links or confirming translation replacement."""
         if self._trigger_link_nav_cmd("confirm"):
             logging.info("Ctrl+Alt+N: keyboard confirmation ('y'/'Y') pressed.")
+        elif self._trigger_replace_confirm_yes():
+            logging.info("Ctrl+Alt+T: keyboard confirmation ('y'/'Y') to replace with translation.")
 
     def on_link_confirm_he_key_pressed(self) -> None:
-        """Pressed 'כ' (physical F on Hebrew layout) while walking browser links -> click link."""
-        if norm_lang(self._keyboard_language()) == LANG_HE and self._trigger_link_nav_cmd("confirm"):
-            logging.info("Ctrl+Alt+N: keyboard confirmation ('כ') pressed.")
+        """Pressed 'כ' (physical F on Hebrew layout) while walking links or confirming replacement."""
+        if norm_lang(self._keyboard_language()) == LANG_HE:
+            if self._trigger_link_nav_cmd("confirm"):
+                logging.info("Ctrl+Alt+N: keyboard confirmation ('כ') pressed.")
+            elif self._trigger_replace_confirm_yes():
+                logging.info("Ctrl+Alt+T: keyboard confirmation ('כ') to replace with translation.")
 
     def _stop_link_navigation(self) -> None:
         with self._link_nav_lock:
@@ -2126,7 +2826,71 @@ class ReadAloudService:
             logging.warning("Ctrl+Alt+T: the optional translation component is not installed.")
             self.engine.say_notice(NOTICE_TRANSLATION_NOT_INSTALLED)
             return
-        self._translate_and_read(text, plan.source, plan.target)
+        is_editable_selection = False
+        if self._window_inspector is not None or isinstance(self.capturer, TextCapturer):
+            try:
+                edit_ctx_fn = getattr(self.window_inspector, "focused_edit_context", None)
+                if callable(edit_ctx_fn):
+                    ectx = edit_ctx_fn()
+                    is_editable_selection = bool(ectx and ectx.is_editable)
+            except Exception:
+                is_editable_selection = False
+        translated_text = self._translate_and_read(text, plan.source, plan.target)
+        if is_editable_selection and translated_text:
+            self._confirm_replace_editable_translation(translated_text, kb_lang)
+
+    def _confirm_replace_editable_translation(self, translated_text: str, kb_lang: str) -> None:
+        """After Ctrl+Alt+T reads a translation of editable selected text, ask 'Replace with the
+        translation?' / 'להחליף לתרגום?' and replace only if confirmed via voice ('yes'/'כן') or
+        instant keyboard confirmation ('y'/'Y'/'כ')."""
+        notice_lang = self._notice_lang(kb_lang)
+        ev = threading.Event()
+        with self._replace_confirm_lock:
+            self._replace_confirm_ev = ev
+            self._replace_confirm_yes = False
+        self._enable_link_confirm_hotkeys(include_hebrew_key=(norm_lang(kb_lang) == LANG_HE))
+        try:
+            self._wait_speech_finish(ev)
+            if not ev.is_set():
+                self.engine.say_notice(PROMPT_REPLACE_TRANSLATION[notice_lang])
+                self._wait_speech_finish(ev)
+            confirmed = False
+            with self._replace_confirm_lock:
+                confirmed = self._replace_confirm_yes
+            if not confirmed and not ev.is_set():
+                if self._voice_listener is not None or self.voice_listener.is_available():
+                    try:
+                        res = self.voice_listener.listen_once(
+                            ev,
+                            hint_language=notice_lang,
+                            silence_timeout_s=4.0,
+                            force_language=True,
+                        )
+                        if res.status == "speech" and match_spoken_confirm(res.text) == "yes":
+                            confirmed = True
+                    except TypeError:
+                        res = self.voice_listener.listen_once(ev, hint_language=notice_lang, silence_timeout_s=4.0)
+                        if res.status == "speech" and match_spoken_confirm(res.text) == "yes":
+                            confirmed = True
+                    except Exception:
+                        pass
+                else:
+                    ev.wait(4.0)
+            with self._replace_confirm_lock:
+                confirmed = confirmed or self._replace_confirm_yes
+            if confirmed:
+                if hasattr(self.capturer, "replace_selected_text"):
+                    self.capturer.replace_selected_text(translated_text)
+                self.engine.say_notice(NOTICE_REPLACED[notice_lang])
+            else:
+                self.engine.say_notice(NOTICE_KEPT_ORIGINAL[notice_lang])
+        finally:
+            with self._replace_confirm_lock:
+                if self._replace_confirm_ev is ev:
+                    self._replace_confirm_ev = None
+                    self._replace_confirm_yes = False
+            if not self._navigating_links:
+                self._disable_link_confirm_hotkeys()
 
     def _translate_with_images(self, parts: List, kb_lang: str) -> None:
         """Ctrl+Alt+T on a selection with images: the text is translated as usual and every image
@@ -2142,10 +2906,11 @@ class ReadAloudService:
         logging.info(f"Ctrl+Alt+T: selection with images ({len(full_text)} chars of text) -> {target}.")
         self._read_with_images(parts, languages=[target] * len(parts), translate_to=target)
 
-    def _translate_and_read(self, text: str, source: str, target: str) -> None:
-        """Translate sentence by sentence into an open-ended read. No lock is held: pressing
-        Ctrl+Alt+T (or Ctrl+Alt+R) again cancels this stream, after which this loop stops at once
-        (a running TranslateGemma request is aborted) and can no longer touch the new read."""
+    def _translate_and_read(self, text: str, source: str, target: str) -> str:
+        """Translate sentence by sentence into an open-ended read. Returns the translated text
+        if completed without cancellation, else ''. No lock is held: pressing Ctrl+Alt+T (or
+        Ctrl+Alt+R) again cancels this stream, after which this loop stops at once (a running
+        TranslateGemma request is aborted) and can no longer touch the new read."""
         logging.info(f"Ctrl+Alt+T: translating {len(text)} chars {source}->{target}.")
         stream = self.engine.start_stream()  # processing cue plays while we translate
         self._current_doc = None
@@ -2164,16 +2929,16 @@ class ReadAloudService:
                     self._current_doc = doc
         except TranslationCancelled:
             logging.info("Ctrl+Alt+T: translation cancelled.")
-            return
+            return ""
         except TranslationNotInstalled:
             if not stream.cancelled:
                 self.engine.say_notice(NOTICE_TRANSLATION_NOT_INSTALLED)
-            return
+            return ""
         except Exception as e:
             logging.error(f"Ctrl+Alt+T: translation failed: {e!r}")
             if appended == 0 and not stream.cancelled:
                 self.engine.say_notice(NOTICE_TRANSLATION_FAILED)
-            return
+            return ""
         finally:
             stream.finish()
             if self._current_doc is not None and not stream.cancelled:
@@ -2182,6 +2947,7 @@ class ReadAloudService:
             f"Ctrl+Alt+T: translation complete in {time.perf_counter() - t0:.2f}s "
             f"({appended} piece(s), {len(stream.text)} chars)."
         )
+        return "" if stream.cancelled else (stream.text or "").strip()
 
     def on_pause_pressed(self) -> None:
         """Triggered whenever user presses Ctrl+Alt+Space (pause / resume)."""

@@ -365,6 +365,8 @@ class WhisperTranscriber:
         self._transcribe_id = 50360
         self._notimestamps_id = 50364
         self._idle_timer: Optional[threading.Timer] = None
+        self.last_avg_logprob: Optional[float] = None
+        self.last_low_confidence: bool = False
 
     @property
     def models(self):
@@ -507,6 +509,7 @@ class WhisperTranscriber:
                     [prompt],
                     beam_size=1,
                     max_length=128,
+                    return_scores=True,
                     return_no_speech_prob=True,
                     suppress_blank=True,
                     suppress_tokens=suppress,
@@ -515,6 +518,18 @@ class WhisperTranscriber:
                 no_speech_prob = float(getattr(res[0], "no_speech_prob", 0.0) or 0.0) if res else 0.0
                 tokens = res[0].sequences_ids[0] if res and res[0].sequences_ids else []
                 text = decode_whisper_tokens(tokens, self._vocab, eot_id=self._eot)
+                avg_lp: Optional[float] = None
+                try:
+                    scores = getattr(res[0], "scores", None) if res else None
+                    if scores and len(scores) > 0 and tokens:
+                        avg_lp = float(scores[0]) / max(1, len(tokens))
+                except Exception:
+                    avg_lp = None
+                self.last_avg_logprob = avg_lp
+                # Flag low confidence when average token logprob is poor or non-Latin/non-Hebrew
+                # unexpected glyphs crept into the transcript (common Whisper uncertainty signal).
+                has_alien_script = bool(re.search(r"[\u0400-\u04ff\u0600-\u06ff\u4e00-\u9fff\u3040-\u30ff]", text))
+                self.last_low_confidence = bool(has_alien_script or (avg_lp is not None and avg_lp < -0.95))
                 elapsed = time.perf_counter() - t0
                 # Short 1-word confirmations (force_language=True, e.g. 'yes' / 'כן') often get a
                 # higher no_speech_prob despite an exact transcript; use a looser cutoff for them.
@@ -525,7 +540,11 @@ class WhisperTranscriber:
                         f"no_speech={no_speech_prob:.2f}): {text!r}"
                     )
                     return "", lang
-                logging.info(f"Whisper transcribed ({lang}, {elapsed:.2f}s): {text!r}")
+                logging.info(
+                    f"Whisper transcribed ({lang}, {elapsed:.2f}s"
+                    + (f", lp={avg_lp:.2f}" if avg_lp is not None else "")
+                    + f"): {text!r}"
+                )
                 return text.strip(), lang
             finally:
                 self._arm_idle()
@@ -538,6 +557,8 @@ class ListenResult:
     text: str = ""
     language: str = "en"
     error: str = ""
+    avg_logprob: Optional[float] = None
+    low_confidence: bool = False
 
 
 def chunk_rms(samples: np.ndarray) -> float:
@@ -770,7 +791,15 @@ class VoiceListener:
                     else:
                         text, lang = self.transcriber.transcribe(audio, hint_language=hint_language)
                     if text and any(ch.isalnum() for ch in text) and not is_whisper_hallucination(text):
-                        return ListenResult("speech", text=text, language=lang)
+                        avg_lp = getattr(self.transcriber, "last_avg_logprob", None)
+                        low_conf = bool(getattr(self.transcriber, "last_low_confidence", False))
+                        return ListenResult(
+                            "speech",
+                            text=text,
+                            language=lang,
+                            avg_logprob=avg_lp,
+                            low_confidence=low_conf,
+                        )
                     if callable(on_transcribe_empty):
                         try:
                             on_transcribe_empty()
