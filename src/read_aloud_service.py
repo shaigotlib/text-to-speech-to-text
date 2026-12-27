@@ -161,8 +161,20 @@ NOTICE_NO_SELECTED_TEXT = {
     LANG_HE: "יש לסמן טקסט בתוך שדה עריכה תחילה.",
 }
 PROMPT_REPLACE_TRANSLATION = {
-    LANG_EN: "Replace with the translation?",
-    LANG_HE: "להחליף לתרגום?",
+    LANG_EN: "Replace the selected text with the translation?",
+    LANG_HE: "להחליף את הטקסט המסומן בתרגום?",
+}
+PROMPT_REPLACE_SPELLING = {
+    LANG_EN: "Replace the selected text with the corrected text?",
+    LANG_HE: "להחליף את הטקסט המסומן בטקסט המתוקן?",
+}
+PROMPT_REPLACE_IMPROVED = {
+    LANG_EN: "Replace the selected text with the improved text?",
+    LANG_HE: "להחליף את הטקסט המסומן בנוסח המשופר?",
+}
+PROMPT_SELECTED_UNCLEAR = {
+    LANG_EN: "Text is selected. I wasn't sure what you want to do. Say read, translate, correct spelling, improve wording, or write.",
+    LANG_HE: "יש טקסט מסומן. לא הייתי בטוח מה לבצע. אמור קרא, תרגם, תיקון שגיאות כתיב, שפר ניסוח, או כתוב.",
 }
 NOTICE_REPLACED = {
     LANG_EN: "Replaced.",
@@ -343,29 +355,36 @@ def match_spoken_edit_nav(text: str) -> Optional[str]:
 
 
 def match_spoken_text_edit_cmd(text: str) -> Optional[dict]:
-    """Match selected-text editing commands (English & Hebrew):
-    - spelling correction / תיקון שגיאות כתיב
-    - improve wording / שפר ניסוח
+    """Match selected-text commands (English & Hebrew):
+    - read selected text / קרא את הטקסט המסומן
+    - spelling correction / correct spelling errors / תיקון שגיאות כתיב
+    - improve wording / improve text / שפר ניסוח / שפר את הטקסט
     - translate [to hebrew|english] (without a section reference)"""
     cleaned = _clean_spoken_cmd(text)
     if not cleaned:
         return None
     low = cleaned.lower()
     if re.match(
-        r"^(?:please\s+)?(?:spelling\s+correction|correct\s+(?:the\s+)?spelling|fix\s+(?:the\s+)?spelling|spell\s*check)(?:\s+please)?$|"
-        r"^(?:בבקשה\s+)?(?:תיקון\s+שגיאות\s+כתיב|תקן\s+(?:את\s+)?שגיאות\s+ה?כתיב|תקן\s+איות|בדיקת\s+איות)(?:\s+בבקשה)?$",
+        r"^(?:(?:please|can\s+you)\s+)?read(?:\s+(?:it|this|that|aloud|out\s+loud|(?:the\s+)?(?:selected\s+)?text))?(?:\s+aloud)?(?:\s+please)?$|"
+        r"^(?:בבקשה\s+)?(?:קרא|תקרא|תקריא|לקרוא|להקריא)(?:\s+(?:לי\s+)?(?:את\s+)?(?:זה|ה?טקסט(?:\s+ה?מסומן)?|ה?מסומן))?(?:\s+בבקשה)?$",
+        low,
+    ):
+        return {"cmd": "read_selection"}
+    if re.match(
+        r"^(?:(?:please|can\s+you)\s+)?(?:spelling\s+correction|correct\s+(?:the\s+)?spelling(?:\s+(?:errors|mistakes))?|fix\s+(?:the\s+)?(?:spelling(?:\s+(?:errors|mistakes))?|typos)|spell\s*check|check\s+(?:the\s+)?spelling)(?:\s+please)?$|"
+        r"^(?:בבקשה\s+)?(?:תיקון\s+שגיאות(?:\s+ה?כתיב)?|(?:תקן|תתקן|לתקן)\s+(?:את\s+)?(?:שגיאות(?:\s+ה?כתיב)?|ה?כתיב|ה?איות)|בדיקת\s+איות)(?:\s+בבקשה)?$",
         low,
     ):
         return {"cmd": "spelling"}
     if re.match(
-        r"^(?:please\s+)?(?:improve\s+(?:the\s+)?(?:wording|wirding|phrasing|text)|better\s+wording|rephrase(?:\s+this|\s+the\s+text)?)(?:\s+please)?$|"
-        r"^(?:בבקשה\s+)?(?:שפר|תשפר|לשפר)\s+(?:את\s+)?ה?ניסוח(?:\s+בבקשה)?$",
+        r"^(?:(?:please|can\s+you)\s+)?(?:improve\s+(?:the\s+|this\s+)?(?:wording|wirding|phrasing|text|writing)|improve\s+(?:this|it)|better\s+wording|rephrase(?:\s+(?:this|it|(?:the\s+)?(?:selected\s+)?text))?|rewrite(?:\s+(?:this|it|(?:the\s+)?(?:selected\s+)?text))?)(?:\s+please)?$|"
+        r"^(?:בבקשה\s+)?(?:(?:שפר|תשפר|לשפר)\s+(?:את\s+)?(?:ה?ניסוח|ה?טקסט(?:\s+ה?מסומן)?|זה)|(?:נסח|תנסח|לנסח)\s+(?:את\s+זה\s+)?מחדש)(?:\s+בבקשה)?$",
         low,
     ):
         return {"cmd": "improve"}
     if re.match(
-        r"^(?:please\s+)?translate(?:\s+(?:this|the\s+(?:selected\s+)?text))?(?:\s+(?:to|into|in)\s+(hebrew|english))?(?:\s+please)?$|"
-        r"^(?:בבקשה\s+)?(?:תרגם|תתרגם|לתרגם)(?:\s+(?:את\s+)?(?:זה|ה?טקסט(?:\s+ה?מסומן)?))?(?:\s+(לעברית|לאנגלית))?(?:\s+בבקשה)?$",
+        r"^(?:(?:please|can\s+you)\s+)?translate(?:\s+(?:it|this|that|(?:the\s+)?(?:selected\s+)?text))?(?:\s+(?:to|into|in)\s+(hebrew|english))?(?:\s+please)?$|"
+        r"^(?:בבקשה\s+)?(?:תרגם|תתרגם|לתרגם|תרגום)(?:\s+(?:לי\s+)?(?:את\s+)?(?:זה|ה?טקסט(?:\s+ה?מסומן)?|ה?מסומן))?(?:\s+(לעברית|לאנגלית))?(?:\s+בבקשה)?$",
         low,
     ):
         t_lang = None
@@ -374,6 +393,64 @@ def match_spoken_text_edit_cmd(text: str) -> Optional[dict]:
         elif re.search(r"\benglish\b|לאנגלית", low):
             t_lang = LANG_EN
         return {"cmd": "translate_selection", "target_lang": t_lang}
+    return None
+
+
+def guess_selected_text_cmd(text: str, language: str = LANG_EN) -> Optional[tuple]:
+    """When text is selected and the spoken utterance is ambiguous or phrased loosely, guess the
+    closest selected-text command and return ``(cmd_dict, confirmation_prompt)`` so the tool ALWAYS
+    asks for confirmation before acting."""
+    cleaned = _clean_spoken_cmd(text)
+    if not cleaned:
+        return None
+    low = cleaned.lower()
+    he = norm_lang(language) == LANG_HE
+    # Loose translation hints (e.g. "in hebrew", "to english", "change to hebrew", "בעברית", "לאנגלית")
+    if re.search(r"\b(?:to|in|into)\s+hebrew\b|לעברית|בעברית", low):
+        prompt = (
+            "האם התכוונת לתרגם את הטקסט המסומן לעברית? אמור כן או לא."
+            if he else
+            "Did you mean to translate the selected text to Hebrew? Say yes or no."
+        )
+        return ({"cmd": "translate_selection", "target_lang": LANG_HE}, prompt)
+    if re.search(r"\b(?:to|in|into)\s+english\b|לאנגלית|באנגלית", low):
+        prompt = (
+            "האם התכוונת לתרגם את הטקסט המסומן לאנגלית? אמור כן או לא."
+            if he else
+            "Did you mean to translate the selected text to English? Say yes or no."
+        )
+        return ({"cmd": "translate_selection", "target_lang": LANG_EN}, prompt)
+    if re.search(r"\b(?:translate|translation)\b|תרגם|תרגום", low):
+        prompt = (
+            "האם התכוונת לתרגם את הטקסט המסומן? אמור כן או לא."
+            if he else
+            "Did you mean to translate the selected text? Say yes or no."
+        )
+        return ({"cmd": "translate_selection", "target_lang": None}, prompt)
+    # Loose spelling hints (e.g. "fix mistakes", "check errors", "תקן טעויות", "בדוק שגיאות")
+    if re.search(r"\b(?:spell\w*|typo\w*|error\w*|mistake\w*|fix\s+(?:this|it))\b|שגיא|טעות|טעויות|איות|כתיב", low):
+        prompt = (
+            "האם התכוונת לתקן שגיאות כתיב בטקסט המסומן? אמור כן או לא."
+            if he else
+            "Did you mean to correct spelling errors in the selected text? Say yes or no."
+        )
+        return ({"cmd": "spelling"}, prompt)
+    # Loose improve-wording hints (e.g. "make it better", "polish", "סדר את הניסוח", "שפר")
+    if re.search(r"\b(?:improve|better|polish|rephrase|rewrite|wording|phrasing)\b|ניסוח|שפר|לשפר|מחדש|סדר\s+את", low):
+        prompt = (
+            "האם התכוונת לשפר את הניסוח של הטקסט המסומן? אמור כן או לא."
+            if he else
+            "Did you mean to improve the wording of the selected text? Say yes or no."
+        )
+        return ({"cmd": "improve"}, prompt)
+    # Loose read hints (e.g. "say it", "speak this", "הקרא", "קריאה")
+    if re.search(r"\b(?:read|speak|say\s+(?:it|this))\b|קרא|קריאה|הקרא", low):
+        prompt = (
+            "האם התכוונת שאקריא את הטקסט המסומן? אמור כן או לא."
+            if he else
+            "Did you mean for me to read the selected text? Say yes or no."
+        )
+        return ({"cmd": "read_selection"}, prompt)
     return None
 
 
@@ -1696,6 +1773,11 @@ class ReadAloudService:
             self._listening = True
             self._listen_stop = stop_event
         self.engine.say_notice(NOTICE_LISTENING[notice_lang])
+        # Pre-warm offline Whisper on CUDA/CPU while "Listening." is spoken so the very first
+        # voice command responds immediately with zero cold-load delay.
+        preload_fn = getattr(getattr(self.voice_listener, "transcriber", None), "preload", None)
+        if callable(preload_fn) and isinstance(self.capturer, TextCapturer):
+            threading.Thread(target=preload_fn, daemon=True, name="WhisperPreload").start()
         worker = threading.Thread(
             target=self._voice_listen_loop,
             args=(snapshot, kb_lang, stop_event),
@@ -1819,6 +1901,7 @@ class ReadAloudService:
         cue = getattr(self.engine, "cue", None)
         snapshot_box = [snapshot]
         refreshed_for_utterance = [False]
+        refresh_thread_box: List[Optional[threading.Thread]] = [None]
         barge_in_doc_box: List[Optional[TextDocument]] = [None]
         barge_in_word_box: List[Optional[int]] = [None]
         barge_in_occurred = [False]
@@ -1877,23 +1960,33 @@ class ReadAloudService:
         def on_speech_end() -> None:
             # Play the soft "thinking" beep only while transcribing and computing the answer.
             cue_start()
-            # During a voice barge-in interruption, skip synchronous UIA/screenshot capture so
+            # During a voice barge-in interruption, skip UIA/screenshot capture so
             # Whisper transcribes immediately with zero extra latency!
             if barge_in_occurred[0]:
                 return
-            try:
-                # Capture the live focused window (including any currently open popup menu) at
-                # the moment the user finishes speaking, before Whisper transcription takes ~0.3-5 s.
-                fresh = self.window_inspector.inspect_focused(include_screenshot=True)
-                if fresh is not None and fresh.has_content():
-                    snapshot_box[0] = fresh
-                    self._last_window_snapshot = fresh
-                    refreshed_for_utterance[0] = True
-            except Exception as e:
-                logging.debug(f"Ctrl+Alt+L: snapshot refresh on speech end failed: {e!r}")
+
+            def _do_refresh() -> None:
+                try:
+                    fresh = self.window_inspector.inspect_focused(include_screenshot=True)
+                    if fresh is not None and fresh.has_content():
+                        snapshot_box[0] = fresh
+                        self._last_window_snapshot = fresh
+                        refreshed_for_utterance[0] = True
+                except Exception as e:
+                    logging.debug(f"Ctrl+Alt+L: snapshot refresh on speech end failed: {e!r}")
+
+            if isinstance(self.capturer, TextCapturer):
+                # Run UIA + screenshot refresh in parallel with Whisper so transcription starts at
+                # t=0.00s and fast commands (translate/read/write/playback/scroll) never wait on it!
+                t = threading.Thread(target=_do_refresh, daemon=True, name="VoiceSnapshotRefresh")
+                refresh_thread_box[0] = t
+                t.start()
+            else:
+                _do_refresh()
 
         def on_transcribe_empty() -> None:
             refreshed_for_utterance[0] = False
+            refresh_thread_box[0] = None
             cue_stop()
 
         try:
@@ -1902,6 +1995,7 @@ class ReadAloudService:
             while not stop_event.is_set():
                 lang = self._dictation_lang or norm_lang(self._keyboard_language()) or initial_lang
                 refreshed_for_utterance[0] = False
+                refresh_thread_box[0] = None
                 barge_in_occurred[0] = False
                 was_reading_before = self._is_reading_active()
                 res, supports_barge_in = self._listen_once_with_hooks(
@@ -1949,6 +2043,10 @@ class ReadAloudService:
                 )
 
                 def _ensure_fresh_snapshot():
+                    rt = refresh_thread_box[0]
+                    if rt is not None and rt.is_alive():
+                        rt.join(timeout=3.0)
+                    refresh_thread_box[0] = None
                     if not refreshed_for_utterance[0]:
                         try:
                             fresh = self.window_inspector.inspect_focused(include_screenshot=True)
@@ -2084,14 +2182,28 @@ class ReadAloudService:
                     pending_confirm = None
                     conf = match_spoken_confirm(spoken_q)
                     ptype = p_item["type"]
-                    if ptype == "replace_translation":
+                    if ptype in ("replace_translation", "replace_selected"):
                         if conf == "yes":
-                            if hasattr(self.capturer, "replace_selected_text"):
-                                self.capturer.replace_selected_text(p_item["translated"])
+                            repl_txt = p_item.get("replacement", p_item.get("translated", ""))
+                            if repl_txt and hasattr(self.capturer, "replace_selected_text"):
+                                self.capturer.replace_selected_text(repl_txt)
                             self.engine.say_notice(NOTICE_REPLACED[notice_lang])
                         else:
                             self.engine.say_notice(NOTICE_KEPT_ORIGINAL[notice_lang])
                         _settle_after_notice()
+                        continue
+                    if ptype == "selected_cmd_confirm":
+                        if conf == "yes":
+                            pending_confirm = _execute_selected_text_cmd(
+                                p_item["cmd"],
+                                p_item["sel_txt"],
+                                p_item["is_editable"],
+                                notice_lang,
+                                kb_now,
+                            )
+                        else:
+                            self.engine.say_notice(NOTICE_CANCELLED[notice_lang])
+                            _settle_after_notice()
                         continue
                     if ptype == "word_choice":
                         options = p_item["options"]
@@ -2129,7 +2241,24 @@ class ReadAloudService:
                         continue
                     if ptype == "cmd_or_write":
                         if conf == "write":
-                            if hasattr(self.capturer, "insert_text"):
+                            edit_ctx_fn_w = getattr(self.window_inspector, "focused_edit_context", None)
+                            edit_ctx_w = edit_ctx_fn_w() if callable(edit_ctx_fn_w) else None
+                            if edit_ctx_w is not None and edit_ctx_w.is_editable and edit_ctx_w.has_selection:
+                                # Never overwrite selected text without explicit confirmation!
+                                txt_w = p_item["text"]
+                                pending_confirm = {
+                                    "type": "replace_selected",
+                                    "replacement": txt_w,
+                                    "kind": "write",
+                                }
+                                prompt_w = (
+                                    f"יש טקסט מסומן. להחליף אותו ב: {txt_w}? אמור כן או לא."
+                                    if notice_lang == LANG_HE else
+                                    f"Text is selected. Replace it with: {txt_w}? Say yes or no."
+                                )
+                                self.engine.say_notice(prompt_w)
+                                _settle_after_notice()
+                            elif hasattr(self.capturer, "insert_text"):
                                 self.capturer.insert_text(p_item["text"] + " ")
                             continue
                         if conf == "no":
@@ -2269,32 +2398,28 @@ class ReadAloudService:
                     _settle_after_notice()
                     continue
 
-                # 6. Selected-text editing commands ('spelling correction', 'improve wording', 'translate')
-                text_edit_cmd = match_spoken_text_edit_cmd(spoken_q)
-                if text_edit_cmd is not None:
-                    edit_ctx_fn = getattr(self.window_inspector, "focused_edit_context", None)
-                    edit_ctx = edit_ctx_fn() if callable(edit_ctx_fn) else None
-                    sel_txt = (edit_ctx.selected_text if (edit_ctx and edit_ctx.has_selection) else "")
-                    is_editable = bool(edit_ctx and edit_ctx.is_editable)
-                    if not sel_txt and hasattr(self.capturer, "get_selected_text"):
-                        try:
-                            sel_txt = self.capturer.get_selected_text() or ""
-                        except Exception:
-                            sel_txt = ""
-                    # If in writing_mode with NO selected text, ask whether user meant command or text!
-                    if self._writing_mode and not sel_txt:
+                def _execute_selected_text_cmd(
+                    cmd_spec: dict,
+                    sel_txt: str,
+                    is_editable: bool,
+                    n_lang: str,
+                    kb_lang_now: str,
+                ) -> Optional[dict]:
+                    """Execute a confirmed or explicit selected-text command. NEVER replaces selected
+                    text directly: always reads the result aloud and returns a pending_confirm dict so
+                    replacement happens ONLY after explicit user confirmation."""
+                    cmd_kind = cmd_spec["cmd"]
+                    if cmd_kind == "read_selection":
                         cue_stop()
-                        pending_confirm = {"type": "cmd_or_write", "text": spoken_q}
-                        self.engine.say_notice(PROMPT_CMD_OR_WRITE[notice_lang])
-                        _settle_after_notice()
-                        continue
-                    cmd_kind = text_edit_cmd["cmd"]
+                        self._read_text(sel_txt, play_cue=True)
+                        _settle_after_playback_start()
+                        return None
                     if cmd_kind in ("spelling", "improve"):
                         cue_stop()
-                        if not sel_txt or (edit_ctx is not None and not is_editable):
-                            self.engine.say_notice(NOTICE_NO_SELECTED_TEXT[notice_lang])
+                        if not is_editable:
+                            self.engine.say_notice(NOTICE_NO_SELECTED_TEXT[n_lang])
                             _settle_after_notice()
-                            continue
+                            return None
                         cue_start()
                         try:
                             if cmd_kind == "spelling":
@@ -2308,24 +2433,45 @@ class ReadAloudService:
                         finally:
                             cue_stop()
                         if err == "no_llm":
-                            self.engine.say_notice(NOTICE_LLM_NOT_INSTALLED[notice_lang])
-                        elif updated:
-                            if hasattr(self.capturer, "replace_selected_text"):
-                                self.capturer.replace_selected_text(updated)
+                            self.engine.say_notice(NOTICE_LLM_NOT_INSTALLED[n_lang])
+                            _settle_after_notice()
+                            return None
+                        if updated:
                             self._read_text(updated, play_cue=True)
-                        else:
-                            self.engine.say_notice(NOTICE_KEPT_ORIGINAL[notice_lang])
+                            self._wait_speech_finish(stop_event)
+                            if not stop_event.is_set():
+                                prompt_map = (
+                                    PROMPT_REPLACE_SPELLING if cmd_kind == "spelling" else PROMPT_REPLACE_IMPROVED
+                                )
+                                self.engine.say_notice(prompt_map[n_lang])
+                                _settle_after_notice()
+                                return {
+                                    "type": "replace_selected",
+                                    "replacement": updated,
+                                    "kind": cmd_kind,
+                                }
+                            return None
+                        self.engine.say_notice(NOTICE_KEPT_ORIGINAL[n_lang])
                         _settle_after_notice()
-                        continue
-                    if cmd_kind == "translate_selection" and sel_txt:
-                        t_lang = text_edit_cmd.get("target_lang") or kb_now
+                        return None
+                    if cmd_kind == "translate_selection":
+                        from src.translation import detect_text_language
+
+                        src_lang = detect_text_language(sel_txt)
+                        explicit_target = cmd_spec.get("target_lang")
+                        if explicit_target:
+                            t_lang = explicit_target
+                        elif src_lang and src_lang == kb_lang_now:
+                            # User explicitly asked to "Translate" text that is already in the keyboard
+                            # language -> translate into the other language (EN <-> HE) instead of echoing!
+                            t_lang = LANG_HE if src_lang == LANG_EN else LANG_EN
+                        else:
+                            t_lang = kb_lang_now
                         if t_lang == LANG_HE and not self.engine.has_hebrew_voice():
                             cue_stop()
                             self.engine.say_notice(NOTICE_NO_HEBREW_VOICE)
                             _settle_after_notice()
-                            continue
-                        from src.translation import detect_text_language
-                        src_lang = detect_text_language(sel_txt)
+                            return None
                         cue_start()
                         try:
                             if src_lang and src_lang != t_lang and self._translate_for_images:
@@ -2334,14 +2480,57 @@ class ReadAloudService:
                                 translated = sel_txt
                         finally:
                             cue_stop()
-                        if translated:
-                            self._read_text(translated, play_cue=True)
-                            self._wait_speech_finish(stop_event)
-                            if is_editable and not stop_event.is_set():
-                                pending_confirm = {"type": "replace_translation", "translated": translated}
-                                self.engine.say_notice(PROMPT_REPLACE_TRANSLATION[notice_lang])
-                                _settle_after_notice()
+                        if not translated:
+                            self.engine.say_notice(NOTICE_TRANSLATION_FAILED)
+                            _settle_after_notice()
+                            return None
+                        self._read_text(translated, play_cue=True)
+                        self._wait_speech_finish(stop_event)
+                        if is_editable and not stop_event.is_set():
+                            self.engine.say_notice(PROMPT_REPLACE_TRANSLATION[n_lang])
+                            _settle_after_notice()
+                            return {
+                                "type": "replace_selected",
+                                "replacement": translated,
+                                "kind": "translation",
+                            }
+                        return None
+                    return None
+
+                # 6. Selected-text commands ('read', 'translate', 'spelling correction', 'improve wording/text')
+                text_edit_cmd = match_spoken_text_edit_cmd(spoken_q)
+                if text_edit_cmd is not None:
+                    edit_ctx_fn = getattr(self.window_inspector, "focused_edit_context", None)
+                    edit_ctx = edit_ctx_fn() if callable(edit_ctx_fn) else None
+                    raw_sel = getattr(edit_ctx, "selected_text", "") if (edit_ctx is not None and getattr(edit_ctx, "has_selection", False) is True) else ""
+                    sel_txt = raw_sel if isinstance(raw_sel, str) else ""
+                    is_editable = bool(edit_ctx is not None and getattr(edit_ctx, "is_editable", False) is True)
+                    if not sel_txt and hasattr(self.capturer, "get_selected_text"):
+                        try:
+                            cap_sel = self.capturer.get_selected_text()
+                            sel_txt = cap_sel if isinstance(cap_sel, str) else ""
+                        except Exception:
+                            sel_txt = ""
+                    # If in writing_mode with NO selected text, ask whether user meant command or text!
+                    if self._writing_mode and not sel_txt:
+                        cue_stop()
+                        pending_confirm = {"type": "cmd_or_write", "text": spoken_q}
+                        self.engine.say_notice(PROMPT_CMD_OR_WRITE[notice_lang])
+                        _settle_after_notice()
                         continue
+                    if not sel_txt:
+                        cue_stop()
+                        self.engine.say_notice(NOTICE_NO_SELECTED_TEXT[notice_lang])
+                        _settle_after_notice()
+                        continue
+                    pending_confirm = _execute_selected_text_cmd(
+                        text_edit_cmd,
+                        sel_txt,
+                        is_editable,
+                        notice_lang,
+                        kb_now,
+                    )
+                    continue
 
                 # 7. Active writing mode (dictation into focused editable field!)
                 if self._writing_mode:
@@ -2355,7 +2544,8 @@ class ReadAloudService:
                         continue
                     # Disambiguate command-like utterances while writing (Requirement 4)
                     looks_like_cmd = bool(
-                        parse_section_command(spoken_q)
+                        match_spoken_text_edit_cmd(spoken_q)
+                        or parse_section_command(spoken_q)
                         or match_spoken_describe_window(spoken_q)
                         or match_spoken_browser_scroll(spoken_q)
                         or match_spoken_browser_nav(spoken_q)
@@ -2365,6 +2555,38 @@ class ReadAloudService:
                         cue_stop()
                         pending_confirm = {"type": "cmd_or_write", "text": spoken_q}
                         self.engine.say_notice(PROMPT_CMD_OR_WRITE[notice_lang])
+                        _settle_after_notice()
+                        continue
+                    # If text is currently selected in the editable field, NEVER blindly overwrite it!
+                    if (
+                        edit_ctx is not None
+                        and getattr(edit_ctx, "has_selection", False) is True
+                        and isinstance(getattr(edit_ctx, "selected_text", None), str)
+                        and edit_ctx.selected_text
+                    ):
+                        cue_stop()
+                        guessed_sel = guess_selected_text_cmd(spoken_q, language=notice_lang)
+                        if guessed_sel is not None:
+                            g_cmd, g_prompt = guessed_sel
+                            pending_confirm = {
+                                "type": "selected_cmd_confirm",
+                                "cmd": g_cmd,
+                                "sel_txt": edit_ctx.selected_text,
+                                "is_editable": True,
+                            }
+                            self.engine.say_notice(g_prompt)
+                        else:
+                            pending_confirm = {
+                                "type": "replace_selected",
+                                "replacement": spoken_q,
+                                "kind": "write",
+                            }
+                            prompt_sel = (
+                                f"יש טקסט מסומן. להחליף את הטקסט המסומן ב: {spoken_q}? אמור כן או לא."
+                                if notice_lang == LANG_HE else
+                                f"Text is selected. Replace the selected text with: {spoken_q}? Say yes or no."
+                            )
+                            self.engine.say_notice(prompt_sel)
                         _settle_after_notice()
                         continue
                     # Low-confidence / unclear dictated word -> offer heard + max 2 close guesses (Requirement 3c)
@@ -2489,6 +2711,45 @@ class ReadAloudService:
                                 self.engine.say_notice(NOTICE_BROWSER_SELECTED[notice_lang])
                         else:
                             self.engine.say_notice(NOTICE_BROWSER_SELECT_NOT_FOUND[notice_lang])
+                        _settle_after_notice()
+                        continue
+
+                # 12b. When text is selected in an editable field (outside writing mode) and the user
+                # spoke an unclear/loose command, guess and ask for confirmation before doing anything!
+                edit_ctx_fn_sel = getattr(self.window_inspector, "focused_edit_context", None)
+                edit_ctx_sel = edit_ctx_fn_sel() if callable(edit_ctx_fn_sel) else None
+                if (
+                    edit_ctx_sel is not None
+                    and getattr(edit_ctx_sel, "is_editable", False) is True
+                    and getattr(edit_ctx_sel, "has_selection", False) is True
+                    and isinstance(getattr(edit_ctx_sel, "selected_text", None), str)
+                    and edit_ctx_sel.selected_text
+                ):
+                    guessed_sel = guess_selected_text_cmd(spoken_q, language=notice_lang)
+                    if guessed_sel is not None:
+                        cue_stop()
+                        g_cmd, g_prompt = guessed_sel
+                        pending_confirm = {
+                            "type": "selected_cmd_confirm",
+                            "cmd": g_cmd,
+                            "sel_txt": edit_ctx_sel.selected_text,
+                            "is_editable": True,
+                        }
+                        self.engine.say_notice(g_prompt)
+                        _settle_after_notice()
+                        continue
+                    looks_like_window_q = bool(
+                        "?" in spoken_q
+                        or re.search(
+                            r"\b(?:what|where|how|who|which|why|list|count|tell|show|explain|section|window|menu|email|file|paragraph)\b|"
+                            r"(?:מה|איפה|איך|מי|איזה|למה|כמה|הצג|ספר|הסבר|סעיף|חלון|תפריט|אימייל|מייל|קובץ|פסקה)",
+                            spoken_q,
+                            re.I,
+                        )
+                    )
+                    if not looks_like_window_q:
+                        cue_stop()
+                        self.engine.say_notice(PROMPT_SELECTED_UNCLEAR[notice_lang])
                         _settle_after_notice()
                         continue
 

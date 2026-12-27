@@ -38,8 +38,8 @@ N_FRAMES = N_SAMPLES // HOP_LENGTH  # 3,000
 FRAME_MS = 100
 FRAME_SAMPLES = SAMPLE_RATE * FRAME_MS // 1000  # 1,600 samples = 3,200 bytes
 DEFAULT_SILENCE_TIMEOUT_S = 30.0
-END_SILENCE_S = 0.75
-BARGE_IN_END_SILENCE_S = 0.55
+END_SILENCE_S = 0.60
+BARGE_IN_END_SILENCE_S = 0.45
 MIN_SPEECH_S = 0.25
 MAX_UTTERANCE_S = 20.0
 MIN_SPEECH_RMS = 0.005
@@ -391,7 +391,7 @@ class WhisperTranscriber:
         """Register the installed CUDA 12 runtime directory (from diagram-reading-cuda) so
         CTranslate2 can load cublas64_12.dll / cudart64_12.dll for ~0.3s GPU transcription."""
         try:
-            root = getattr(self.models, "models_root", None)
+            root = getattr(self.models, "root", None) or getattr(self.models, "models_root", None)
             if not root or not os.path.isdir(root):
                 return False
             for entry in os.listdir(root):
@@ -408,6 +408,16 @@ class WhisperTranscriber:
         except Exception:
             pass
         return False
+
+    def preload(self) -> None:
+        """Warm-load the Whisper model in a background thread so the first spoken command has
+        zero cold-start delay."""
+        with self._lock:
+            self._cancel_idle()
+            try:
+                self._ensure_loaded()
+            finally:
+                self._arm_idle()
 
     def _load_whisper_model(self, ctranslate2, model_dir: str, device: str, intra_threads: int):
         if device == "cuda":

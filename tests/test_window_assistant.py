@@ -2475,7 +2475,13 @@ class TestVerbalSectionsPlaybackAndDictation(unittest.TestCase):
         self.assertTrue(any("Reports" in s for s in spoken))
 
     def test_editable_translate_confirm_spelling_correction_and_improve_wording(self):
-        from src.read_aloud_service import NOTICE_REPLACED, PROMPT_REPLACE_TRANSLATION
+        from src.read_aloud_service import (
+            NOTICE_KEPT_ORIGINAL,
+            NOTICE_REPLACED,
+            PROMPT_REPLACE_IMPROVED,
+            PROMPT_REPLACE_SPELLING,
+            PROMPT_REPLACE_TRANSLATION,
+        )
         from src.window_inspector import EditFocusContext
 
         snap = self._rich_snapshot()
@@ -2505,9 +2511,11 @@ class TestVerbalSectionsPlaybackAndDictation(unittest.TestCase):
 
         replies = [
             ListenResult("speech", text="spelling correction", language="en"),  # Hebrew text even though keyboard is EN!
+            ListenResult("speech", text="yes", language="en"),                  # confirms spelling replacement!
             ListenResult("speech", text="שפר ניסוח", language="he"),            # English text even though keyboard is EN!
+            ListenResult("speech", text="כן", language="he"),                   # confirms wording replacement!
             ListenResult("speech", text="translate to hebrew", language="en"),  # translates + asks to replace!
-            ListenResult("speech", text="yes", language="en"),                  # confirms replacement!
+            ListenResult("speech", text="yes", language="en"),                  # confirms translation replacement!
             ListenResult("stopped"),
         ]
         listener = mock.MagicMock()
@@ -2533,8 +2541,100 @@ class TestVerbalSectionsPlaybackAndDictation(unittest.TestCase):
         self.assertIn("English", llm_prompts[1])
         self.assertEqual(replaced, ["שלום עולם", "This text is clearly written.", "שלום עולם"])
         notices = [c.args[0] for c in engine.say_notice.call_args_list]
+        self.assertIn(PROMPT_REPLACE_SPELLING["en"], notices)
+        self.assertIn(PROMPT_REPLACE_IMPROVED["he"], notices)
         self.assertIn(PROMPT_REPLACE_TRANSLATION["en"], notices)
         self.assertIn(NOTICE_REPLACED["en"], notices)
+
+    def test_selected_text_never_replaced_without_confirm_and_commands_identified(self):
+        """Regression test:
+        1) Saying 'Translate' (even in writing mode, and even with EN text + EN keyboard) translates
+           EN->HE, reads the translation, and NEVER replaces the selection unless user says 'yes'.
+        2) Saying 'read' / 'קרא' reads the selected text without modifying it.
+        3) Dictating new text while text is selected asks confirmation before overwriting selection.
+        4) Loose/unclear spoken commands while text is selected guess and ask confirmation first.
+        """
+        from src.read_aloud_service import (
+            NOTICE_KEPT_ORIGINAL,
+            NOTICE_REPLACED,
+            PROMPT_REPLACE_TRANSLATION,
+            guess_selected_text_cmd,
+            match_spoken_text_edit_cmd,
+        )
+        from src.window_inspector import EditFocusContext
+
+        self.assertEqual(match_spoken_text_edit_cmd("read"), {"cmd": "read_selection"})
+        self.assertEqual(match_spoken_text_edit_cmd("קרא את הטקסט המסומן"), {"cmd": "read_selection"})
+        self.assertEqual(match_spoken_text_edit_cmd("Translate"), {"cmd": "translate_selection", "target_lang": None})
+        self.assertEqual(match_spoken_text_edit_cmd("improve text"), {"cmd": "improve"})
+        self.assertEqual(match_spoken_text_edit_cmd("correct spelling errors"), {"cmd": "spelling"})
+        self.assertEqual(match_spoken_text_edit_cmd("תקן שגיאות כתיב"), {"cmd": "spelling"})
+        self.assertIsNotNone(guess_selected_text_cmd("בעברית", language="he"))
+        self.assertIsNotNone(guess_selected_text_cmd("fix mistakes", language="en"))
+
+        snap = self._rich_snapshot()
+        replaced = []
+        inserted = []
+        translated_calls = []
+        capturer = mock.MagicMock()
+        capturer.replace_selected_text.side_effect = lambda t: replaced.append(t) or True
+        capturer.insert_text.side_effect = lambda t: inserted.append(t) or True
+        capturer.has_speakable_content.side_effect = lambda t: bool(t and any(c.isalnum() for c in t))
+        inspector = mock.MagicMock()
+        inspector.inspect_focused.return_value = snap
+        inspector.focused_edit_context.return_value = EditFocusContext(
+            hwnd=1100, is_editable=True, has_selection=True, selected_text="Hello world"
+        )
+
+        replies = [
+            ListenResult("speech", text="write", language="en"),        # enter writing mode
+            ListenResult("speech", text="Translate", language="en"),    # MUST translate (NOT type "Translate"!)
+            ListenResult("speech", text="no", language="en"),           # decline replacement -> original kept!
+            ListenResult("speech", text="hello there", language="en"),  # in writing mode with selection -> MUST ask!
+            ListenResult("speech", text="no", language="en"),           # decline overwrite!
+            ListenResult("speech", text="stop writing", language="en"),
+            ListenResult("speech", text="read", language="en"),         # reads selected text!
+            ListenResult("speech", text="בעברית", language="he"),       # ambiguous -> guesses translate to HE & asks!
+            ListenResult("speech", text="כן", language="he"),           # confirms -> translates & asks replace!
+            ListenResult("speech", text="כן", language="he"),           # confirms replace -> NOW replaces!
+            ListenResult("stopped"),
+        ]
+        listener = mock.MagicMock()
+        listener.is_available.return_value = True
+        listener.listen_once.side_effect = lambda stop_ev, **kw: replies.pop(0) if replies else ListenResult("stopped")
+        engine = mock.MagicMock()
+        engine.is_speaking.return_value = False
+        engine.is_paused.return_value = False
+        engine.has_hebrew_voice.return_value = True
+        engine.is_hebrew.return_value = False
+
+        svc = ReadAloudService(
+            engine=engine, capturer=capturer, hotkey_mgr=mock.MagicMock(),
+            feedback_beeps=False, keyboard_language_fn=lambda: "en",
+            window_inspector=inspector, window_assistant=WindowAssistant(local_model_getter=lambda: None),
+            voice_listener=listener,
+        )
+
+        def fake_tr(txt, src, dst):
+            translated_calls.append((txt, src, dst))
+            return "שלום עולם"
+
+        svc._translate_for_images = fake_tr
+        svc.on_voice_listen_pressed()
+        svc._listen_thread.join(timeout=3.0)
+
+        # NEVER blindly pasted "Translate" or "hello there" over the selected text!
+        self.assertEqual(inserted, [])
+        # Both "Translate" (EN text + EN keyboard -> auto EN->HE!) and confirmed "בעברית" translated properly!
+        self.assertEqual(translated_calls, [("Hello world", "en", "he"), ("Hello world", "en", "he")])
+        # Replaced ONLY ONCE — after the final explicit "כן"!
+        self.assertEqual(replaced, ["שלום עולם"])
+        notices = [c.args[0] for c in engine.say_notice.call_args_list]
+        self.assertIn(PROMPT_REPLACE_TRANSLATION["en"], notices)
+        self.assertIn(NOTICE_KEPT_ORIGINAL["en"], notices)
+        self.assertIn(NOTICE_REPLACED["he"], notices)
+        spoken = [c.args[0] for c in engine.speak.call_args_list]
+        self.assertIn("Hello world", spoken)
 
     def test_ctrl_alt_t_editable_asks_to_replace_while_readonly_only_reads(self):
         from src.read_aloud_service import NOTICE_KEPT_ORIGINAL, NOTICE_REPLACED, PROMPT_REPLACE_TRANSLATION
