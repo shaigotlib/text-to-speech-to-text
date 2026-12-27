@@ -83,6 +83,7 @@ NOTICE_SEVERAL_OFFSCREEN = "Some images are off screen and are skipped."
 # A Chrome/Edge page builds its accessibility tree on the first request: wait this long for it.
 SCREEN_LOOKUP_RETRY_SECONDS = 1.5
 LINK_CONFIRM_LISTEN_SECONDS = 1.0
+TRANSLATE_REPLACE_CONFIRM_SECONDS = 2.0
 
 PROMPT_CLICK_LINK = {
     LANG_EN: "Do you want me to click it?",
@@ -161,8 +162,8 @@ NOTICE_NO_SELECTED_TEXT = {
     LANG_HE: "יש לסמן טקסט בתוך שדה עריכה תחילה.",
 }
 PROMPT_REPLACE_TRANSLATION = {
-    LANG_EN: "Replace the selected text with the translation?",
-    LANG_HE: "להחליף את הטקסט המסומן בתרגום?",
+    LANG_EN: "Replace the text with the translated text?",
+    LANG_HE: "להחליף את הטקסט בתרגום?",
 }
 PROMPT_REPLACE_SPELLING = {
     LANG_EN: "Replace the selected text with the corrected text?",
@@ -296,40 +297,59 @@ def match_spoken_playback_nav(text: str) -> Optional[tuple]:
     return None
 
 
-def match_spoken_write_mode(text: str) -> Optional[tuple]:
+def match_spoken_write_mode(text: str, in_editable: bool = False) -> Optional[tuple]:
     """Match explicit dictation mode commands (English & Hebrew):
-    - ('stop_writing', None) for 'stop writing' / 'הפסק לכתוב'
-    - ('write_lang', 'he') for 'write in hebrew' / 'תכתוב בעברית'
-    - ('write_lang', 'en') for 'write in english' / 'תכתוב באנגלית'
-    - ('start_writing', None) for 'write' / 'start writing' / 'כתוב'"""
+    - ('stop_writing', None, '') for 'stop write' / 'stop writing' / 'הפסק לכתוב'
+    - ('write_lang', 'he', '') for 'write in hebrew' / 'תכתוב בעברית'
+    - ('write_lang', 'en', '') for 'write in english' / 'תכתוב באנגלית'
+    - ('start_writing', None, inline_text) for 'write' / 'start writing' / 'start to write [text]' /
+      'כתוב' / 'תכתוב' (and homophone 'right' when ``in_editable=True``)."""
     cleaned = _clean_spoken_cmd(text)
     if not cleaned:
         return None
     low = cleaned.lower()
     if re.match(
-        r"^(?:please\s+)?(?:stop|end|quit|finish)\s+(?:writing|dictating|typing)(?:\s+please)?$|"
+        r"^(?:please\s+)?(?:stop|end|quit|finish)\s+(?:write|writing|dictating|typing)(?:\s+please)?$|"
         r"^(?:בבקשה\s+)?(?:הפסק|תפסיק|עצור|תעצור)\s+(?:לכתוב|כתיבה|הכתבה)(?:\s+בבקשה)?$",
         low,
     ):
-        return ("stop_writing", None)
+        return ("stop_writing", None, "")
     if re.match(
-        r"^(?:please\s+)?(?:write|type|dictate|switch(?:\s+writing)?(?:\s+to)?)\s+(?:in\s+|to\s+)?hebrew(?:\s+please)?$|"
+        r"^(?:please\s+)?(?:write|right|type|dictate|switch(?:\s+writing)?(?:\s+to)?)\s+(?:in\s+|to\s+)?hebrew(?:\s+please)?$|"
         r"^(?:בבקשה\s+)?(?:תכתוב|כתוב|לכתוב|עבור\s+לכתיבה)\s+בעברית(?:\s+בבקשה)?$",
         low,
     ):
-        return ("write_lang", LANG_HE)
+        return ("write_lang", LANG_HE, "")
     if re.match(
-        r"^(?:please\s+)?(?:write|type|dictate|switch(?:\s+writing)?(?:\s+to)?)\s+(?:in\s+|to\s+)?english(?:\s+please)?$|"
+        r"^(?:please\s+)?(?:write|right|type|dictate|switch(?:\s+writing)?(?:\s+to)?)\s+(?:in\s+|to\s+)?english(?:\s+please)?$|"
         r"^(?:בבקשה\s+)?(?:תכתוב|כתוב|לכתוב|עבור\s+לכתיבה)\s+באנגלית(?:\s+בבקשה)?$",
         low,
     ):
-        return ("write_lang", LANG_EN)
+        return ("write_lang", LANG_EN, "")
     if re.match(
-        r"^(?:please\s+)?(?:start\s+)?(?:write|writing|dictate|dictating)(?:\s+please)?$|"
+        r"^(?:please\s+)?(?:(?:start|begin)(?:\s+to)?\s+)?(?:write|writing|dictate|dictating)(?:\s+please)?$|"
         r"^(?:בבקשה\s+)?(?:(?:התחל|תתחיל)\s+לכתוב|כתוב|תכתוב)(?:\s+בבקשה)?$",
         low,
     ):
-        return ("start_writing", None)
+        return ("start_writing", None, "")
+    # Whisper frequently transcribes standalone English "write" as its homophone "right" / "Right?".
+    # When keyboard focus is inside an editable box, treat bare "right" / "start to right" as "write"!
+    if in_editable and re.match(
+        r"^(?:please\s+)?(?:(?:start|begin)(?:\s+to)?\s+)?right(?:\s+please)?$",
+        low,
+    ):
+        return ("start_writing", None, "")
+    # Inline start-writing phrase followed immediately by text to dictate, e.g.
+    # "start to write hello world" / "start writing hello world" / "התחל לכתוב שלום עולם"
+    m_inline = re.match(
+        r"^(?:please\s+)?(?:(?:start|begin)\s+(?:to\s+write|writing)|(?:התחל|תתחיל)\s+לכתוב)\s+(.+)$",
+        cleaned,
+        re.I,
+    )
+    if m_inline:
+        inline_txt = m_inline.group(1).strip()
+        if inline_txt:
+            return ("start_writing", None, inline_txt)
     return None
 
 
@@ -547,7 +567,7 @@ _SPOKEN_BROWSER_SCROLL_PATTERNS = (
     (
         "left",
         re.compile(
-            r"^(?:(?:please|can\s+you)\s+)?(?:(?:scroll|move|go)\s+(?:the\s+page\s+)?(?:to\s+the\s+)?left|left)(?:\s+(?:a\s+little|a\s+bit|slightly|more|a\s+lot))?(?:\s+please)?$|"
+            r"^(?:(?:please|can\s+you)\s+)?(?:scroll|move|go)\s+(?:the\s+page\s+)?(?:to\s+the\s+)?left(?:\s+(?:a\s+little|a\s+bit|slightly|more|a\s+lot))?(?:\s+please)?$|"
             r"^(?:בבקשה\s+)?(?:(?:גלול|תגלול|לגלול|גלילה|זוז|תזוז|לך|תלך)\s+(?:קצת\s+|מעט\s+|עוד\s+|הרבה\s+)?(?:שמאלה|לשמאל)|שמאלה|לשמאל)(?:\s+(?:קצת|מעט|עוד|הרבה))?(?:\s+בבקשה)?$",
             re.I,
         ),
@@ -555,7 +575,7 @@ _SPOKEN_BROWSER_SCROLL_PATTERNS = (
     (
         "right",
         re.compile(
-            r"^(?:(?:please|can\s+you)\s+)?(?:(?:scroll|move|go)\s+(?:the\s+page\s+)?(?:to\s+the\s+)?right|right)(?:\s+(?:a\s+little|a\s+bit|slightly|more|a\s+lot))?(?:\s+please)?$|"
+            r"^(?:(?:please|can\s+you)\s+)?(?:scroll|move|go)\s+(?:the\s+page\s+)?(?:to\s+the\s+)?right(?:\s+(?:a\s+little|a\s+bit|slightly|more|a\s+lot))?(?:\s+please)?$|"
             r"^(?:בבקשה\s+)?(?:(?:גלול|תגלול|לגלול|גלילה|זוז|תזוז|לך|תלך)\s+(?:קצת\s+|מעט\s+|עוד\s+|הרבה\s+)?(?:ימינה|לימין)|ימינה|לימין)(?:\s+(?:קצת|מעט|עוד|הרבה))?(?:\s+בבקשה)?$",
             re.I,
         ),
@@ -1724,6 +1744,10 @@ class ReadAloudService:
             ans_ev.set()
         if ev is not None:
             ev.set()
+        with self._replace_confirm_lock:
+            rc_ev = self._replace_confirm_ev
+        if rc_ev is not None:
+            rc_ev.set()
         if was_listening:
             self.engine.stop()
             if self._window_assistant is not None and hasattr(self._window_assistant, "reset_session"):
@@ -1993,6 +2017,11 @@ class ReadAloudService:
             # Wait for the initial "Listening." / "מקשיב." announcement before opening the mic.
             self._wait_speech_finish(stop_event)
             while not stop_event.is_set():
+                # Coordinate microphone access if Ctrl+Alt+T is running its 2-second replace prompt
+                while not stop_event.is_set() and self._replace_confirm_ev is not None:
+                    stop_event.wait(0.05)
+                if stop_event.is_set():
+                    break
                 lang = self._dictation_lang or norm_lang(self._keyboard_language()) or initial_lang
                 refreshed_for_utterance[0] = False
                 refresh_thread_box[0] = None
@@ -2356,20 +2385,31 @@ class ReadAloudService:
                 barge_in_doc_box[0] = None
                 barge_in_word_box[0] = None
 
-                # 4. Write-mode toggle & dictation language commands ('write', 'stop writing', 'write in Hebrew/English')
-                write_cmd = match_spoken_write_mode(spoken_q)
+                # 4. Write-mode toggle & dictation language commands ('write', 'stop write', 'write in Hebrew/English')
+                write_cmd = match_spoken_write_mode(spoken_q, in_editable=False)
+                edit_ctx_write = None
+                if write_cmd is None and re.match(
+                    r"^(?:please\s+)?(?:(?:start|begin)(?:\s+to)?\s+)?right(?:\s+please)?$",
+                    _clean_spoken_cmd(spoken_q),
+                    re.I,
+                ):
+                    edit_ctx_fn_w0 = getattr(self.window_inspector, "focused_edit_context", None)
+                    edit_ctx_write = edit_ctx_fn_w0() if callable(edit_ctx_fn_w0) else None
+                    if edit_ctx_write is not None and getattr(edit_ctx_write, "is_editable", False) is True:
+                        write_cmd = match_spoken_write_mode(spoken_q, in_editable=True)
                 if write_cmd is not None:
                     cue_stop()
-                    w_kind, w_lang = write_cmd
+                    w_kind, w_lang, w_inline = write_cmd
                     if w_kind == "stop_writing":
                         self._writing_mode = False
                         logging.info("Ctrl+Alt+L: stopped writing mode (still listening).")
                         self.engine.say_notice(NOTICE_STOPPED_WRITING[notice_lang])
                         _settle_after_notice()
                         continue
-                    edit_ctx_fn = getattr(self.window_inspector, "focused_edit_context", None)
-                    edit_ctx = edit_ctx_fn() if callable(edit_ctx_fn) else None
-                    if edit_ctx is not None and not edit_ctx.is_editable:
+                    if edit_ctx_write is None:
+                        edit_ctx_fn = getattr(self.window_inspector, "focused_edit_context", None)
+                        edit_ctx_write = edit_ctx_fn() if callable(edit_ctx_fn) else None
+                    if edit_ctx_write is not None and getattr(edit_ctx_write, "is_editable", True) is False:
                         self.engine.say_notice(NOTICE_NOT_IN_EDITABLE[notice_lang])
                         _settle_after_notice()
                         continue
@@ -2378,10 +2418,34 @@ class ReadAloudService:
                         self._dictation_lang = w_lang
                         notice = NOTICE_WRITING_HEBREW[notice_lang] if w_lang == LANG_HE else NOTICE_WRITING_ENGLISH[notice_lang]
                     else:
+                        self._dictation_lang = None
                         notice = NOTICE_WRITING_STARTED[notice_lang]
                     logging.info(f"Ctrl+Alt+L: writing mode ON (dictation_lang={self._dictation_lang or 'keyboard'}).")
-                    self.engine.say_notice(notice)
-                    _settle_after_notice()
+                    if w_inline:
+                        has_sel_w = (
+                            edit_ctx_write is not None
+                            and getattr(edit_ctx_write, "has_selection", False) is True
+                            and isinstance(getattr(edit_ctx_write, "selected_text", None), str)
+                            and bool(edit_ctx_write.selected_text)
+                        )
+                        if has_sel_w:
+                            pending_confirm = {
+                                "type": "replace_selected",
+                                "replacement": w_inline,
+                                "kind": "write",
+                            }
+                            prompt_w_sel = (
+                                f"יש טקסט מסומן. להחליף את הטקסט המסומן ב: {w_inline}? אמור כן או לא."
+                                if notice_lang == LANG_HE else
+                                f"Text is selected. Replace the selected text with: {w_inline}? Say yes or no."
+                            )
+                            self.engine.say_notice(prompt_w_sel)
+                            _settle_after_notice()
+                        elif hasattr(self.capturer, "insert_text"):
+                            self.capturer.insert_text(w_inline + " ")
+                    else:
+                        self.engine.say_notice(notice)
+                        _settle_after_notice()
                     continue
 
                 # 5. Form editable-field navigation ('next to edit' / 'הבא לערוך', 'previous to edit' / 'הקודם לערוך')
@@ -2455,29 +2519,30 @@ class ReadAloudService:
                         _settle_after_notice()
                         return None
                     if cmd_kind == "translate_selection":
-                        from src.translation import detect_text_language
-
-                        src_lang = detect_text_language(sel_txt)
                         explicit_target = cmd_spec.get("target_lang")
-                        if explicit_target:
-                            t_lang = explicit_target
-                        elif src_lang and src_lang == kb_lang_now:
-                            # User explicitly asked to "Translate" text that is already in the keyboard
-                            # language -> translate into the other language (EN <-> HE) instead of echoing!
-                            t_lang = LANG_HE if src_lang == LANG_EN else LANG_EN
-                        else:
-                            t_lang = kb_lang_now
-                        if t_lang == LANG_HE and not self.engine.has_hebrew_voice():
+                        t_lang = explicit_target or kb_lang_now
+                        plan = plan_translation(sel_txt, t_lang)
+                        if not plan.translate:
+                            # Same as Ctrl+Alt+T: text is already in the target language -> read as-is.
+                            cue_stop()
+                            logging.info(
+                                f"Ctrl+Alt+L translate: text is already in target language ({t_lang}); reading as-is."
+                            )
+                            self._read_text(sel_txt, play_cue=True)
+                            _settle_after_playback_start()
+                            return None
+                        if plan.target == LANG_HE and not self.engine.has_hebrew_voice():
                             cue_stop()
                             self.engine.say_notice(NOTICE_NO_HEBREW_VOICE)
                             _settle_after_notice()
                             return None
                         cue_start()
                         try:
-                            if src_lang and src_lang != t_lang and self._translate_for_images:
-                                translated = self._translate_for_images(sel_txt, src_lang, t_lang)
-                            else:
-                                translated = sel_txt
+                            translated = (
+                                self._translate_for_images(sel_txt, plan.source, plan.target)
+                                if self._translate_for_images
+                                else ""
+                            )
                         finally:
                             cue_stop()
                         if not translated:
@@ -2485,15 +2550,17 @@ class ReadAloudService:
                             _settle_after_notice()
                             return None
                         self._read_text(translated, play_cue=True)
-                        self._wait_speech_finish(stop_event)
                         if is_editable and not stop_event.is_set():
-                            self.engine.say_notice(PROMPT_REPLACE_TRANSLATION[n_lang])
-                            _settle_after_notice()
-                            return {
-                                "type": "replace_selected",
-                                "replacement": translated,
-                                "kind": "translation",
-                            }
+                            # Ask "Replace the text with the translated text?" / "להחליף את הטקסט בתרגום?"
+                            # and listen for 2 seconds (never stuck waiting 30s in pending_confirm!).
+                            self._confirm_replace_editable_translation(
+                                translated,
+                                n_lang,
+                                timeout_s=TRANSLATE_REPLACE_CONFIRM_SECONDS,
+                                parent_stop=stop_event,
+                            )
+                        else:
+                            _settle_after_playback_start()
                         return None
                     return None
 
@@ -2602,13 +2669,19 @@ class ReadAloudService:
                         options = [spoken_q] + guesses[:2]
                         pending_confirm = {"type": "word_choice", "options": options}
                         if notice_lang == LANG_HE:
-                            opts_str = " ".join(f"אפשרות {i}: {o}." for i, o in enumerate(options, 1))
+                            other_opts = " ".join(f"אפשרות {i}: {o}." for i, o in enumerate(options[1:], 2))
                             nums = ", ".join(str(i) for i in range(1, len(options) + 1))
-                            self.engine.say_notice(f"לא הייתי בטוח. {opts_str} אמור {nums} או בטל.")
+                            self.engine.say_notice(
+                                f"לא הייתי בטוח לגבי {spoken_q}. אפשרות 1: לכתוב {spoken_q} בכל זאת. "
+                                f"{other_opts} אמור {nums}, או בטל."
+                            )
                         else:
-                            opts_str = " ".join(f"Option {i}: {o}." for i, o in enumerate(options, 1))
+                            other_opts = " ".join(f"Option {i}: {o}." for i, o in enumerate(options[1:], 2))
                             nums = ", ".join(str(i) for i in range(1, len(options) + 1))
-                            self.engine.say_notice(f"I wasn't sure. {opts_str} Say {nums}, or cancel.")
+                            self.engine.say_notice(
+                                f"I wasn't sure about {spoken_q}. Option 1: write {spoken_q} anyway. "
+                                f"{other_opts} Say {nums}, or cancel."
+                            )
                         _settle_after_notice()
                         continue
                     cue_stop()
@@ -3257,10 +3330,16 @@ class ReadAloudService:
         if is_editable_selection and translated_text:
             self._confirm_replace_editable_translation(translated_text, kb_lang)
 
-    def _confirm_replace_editable_translation(self, translated_text: str, kb_lang: str) -> None:
-        """After Ctrl+Alt+T reads a translation of editable selected text, ask 'Replace with the
-        translation?' / 'להחליף לתרגום?' and replace only if confirmed via voice ('yes'/'כן') or
-        instant keyboard confirmation ('y'/'Y'/'כ')."""
+    def _confirm_replace_editable_translation(
+        self,
+        translated_text: str,
+        kb_lang: str,
+        timeout_s: float = TRANSLATE_REPLACE_CONFIRM_SECONDS,
+        parent_stop: Optional[threading.Event] = None,
+    ) -> None:
+        """After reading a translation of editable selected text, ask 'Replace the text with the
+        translated text?' / 'להחליף את הטקסט בתרגום?' and listen for ``timeout_s`` (2 seconds).
+        Replaces only if confirmed via voice ('yes'/'כן') or keyboard ('y'/'Y'/'כ')."""
         notice_lang = self._notice_lang(kb_lang)
         ev = threading.Event()
         with self._replace_confirm_lock:
@@ -3268,39 +3347,41 @@ class ReadAloudService:
             self._replace_confirm_yes = False
         self._enable_link_confirm_hotkeys(include_hebrew_key=(norm_lang(kb_lang) == LANG_HE))
         try:
-            self._wait_speech_finish(ev)
-            if not ev.is_set():
+            self._wait_speech_finish(parent_stop or ev)
+            if not ev.is_set() and not (parent_stop is not None and parent_stop.is_set()):
                 self.engine.say_notice(PROMPT_REPLACE_TRANSLATION[notice_lang])
-                self._wait_speech_finish(ev)
+                self._wait_speech_finish(parent_stop or ev)
             confirmed = False
+            explicit_no = False
             with self._replace_confirm_lock:
                 confirmed = self._replace_confirm_yes
-            if not confirmed and not ev.is_set():
+            if not confirmed and not ev.is_set() and not (parent_stop is not None and parent_stop.is_set()):
                 if self._voice_listener is not None or self.voice_listener.is_available():
                     try:
+                        # Do NOT pass force_language=True so both English "yes" and Hebrew "כן"
+                        # are recognized cleanly regardless of keyboard layout!
                         res = self.voice_listener.listen_once(
                             ev,
                             hint_language=notice_lang,
-                            silence_timeout_s=4.0,
-                            force_language=True,
+                            silence_timeout_s=timeout_s,
                         )
-                        if res.status == "speech" and match_spoken_confirm(res.text) == "yes":
-                            confirmed = True
-                    except TypeError:
-                        res = self.voice_listener.listen_once(ev, hint_language=notice_lang, silence_timeout_s=4.0)
-                        if res.status == "speech" and match_spoken_confirm(res.text) == "yes":
-                            confirmed = True
+                        if res.status == "speech":
+                            ans = match_spoken_confirm(res.text)
+                            if ans == "yes":
+                                confirmed = True
+                            else:
+                                explicit_no = True
                     except Exception:
                         pass
                 else:
-                    ev.wait(4.0)
+                    ev.wait(timeout_s)
             with self._replace_confirm_lock:
                 confirmed = confirmed or self._replace_confirm_yes
             if confirmed:
                 if hasattr(self.capturer, "replace_selected_text"):
                     self.capturer.replace_selected_text(translated_text)
                 self.engine.say_notice(NOTICE_REPLACED[notice_lang])
-            else:
+            elif explicit_no:
                 self.engine.say_notice(NOTICE_KEPT_ORIGINAL[notice_lang])
         finally:
             with self._replace_confirm_lock:

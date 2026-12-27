@@ -579,7 +579,7 @@ class WhisperTranscriber:
                 # Flag low confidence when average token logprob is poor or non-Latin/non-Hebrew
                 # unexpected glyphs crept into the transcript (common Whisper uncertainty signal).
                 has_alien_script = bool(re.search(r"[\u0400-\u04ff\u0600-\u06ff\u4e00-\u9fff\u3040-\u30ff]", text))
-                self.last_low_confidence = bool(has_alien_script or (avg_lp is not None and avg_lp < -0.95))
+                self.last_low_confidence = bool(has_alien_script or (avg_lp is not None and avg_lp < -0.75))
                 elapsed = time.perf_counter() - t0
                 # Short 1-word confirmations (force_language=True, e.g. 'yes' / 'כן') often get a
                 # higher no_speech_prob despite an exact transcript; use a looser cutoff for them.

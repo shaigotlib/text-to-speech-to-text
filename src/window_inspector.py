@@ -64,8 +64,10 @@ UIA_VALUE_PATTERN = 10002
 UIA_SCROLL_PATTERN = 10004
 UIA_TOGGLE_PATTERN = 10015
 UIA_LEGACY_IACCESSIBLE_PATTERN = 10018
+UIA_TEXT_EDIT_PATTERN = 10032
 UIA_CONTROL_TYPE_PROP = 30003
 UIA_LOCALIZED_CONTROL_TYPE_PROP = 30004
+UIA_ARIA_ROLE_PROP = 30101
 UIA_LANDMARK_TYPE_PROP = 30157
 UIA_MAIN_LANDMARK_TYPE = 80002
 UIA_TREE_SCOPE_SUBTREE = 4
@@ -2173,7 +2175,9 @@ class WindowInspector:
         return None
 
     def _is_element_editable(self, el, UIA, proc_name: str = "") -> bool:
-        """True when UIA element ``el`` is an enabled, non-read-only editable input/editor."""
+        """True when UIA element ``el`` is an enabled, non-read-only editable input/editor
+        (covering Win32/WinUI Notepad, Word, Outlook, Chromium/Electron contenteditable prompt
+        boxes like Claude/ChatGPT/Teams/Slack, and terminal prompts like Claude Code)."""
         if not el:
             return False
         try:
@@ -2192,16 +2196,45 @@ class WindowInspector:
             return True
         if ctype == UIA_COMBO_BOX:
             return ro is False
-        if cls in ("edit", "scintilla", "richedit50w", "richedit20w", "_wwg", "richeditd2dpt"):
+        if cls in ("edit", "scintilla", "richedit50w", "richedit20w", "_wwg", "richeditd2dpt", "termcontrol"):
             return True
+        # Rich web / Electron contenteditable prompt boxes (Claude, ChatGPT, Antigravity, Gmail,
+        # Slack, Teams) expose ARIA role='textbox'/'searchbox' or localized control type 'edit'/
+        # 'text box' or UIA TextEditPattern even without ValuePattern.
+        aria_role = ""
+        try:
+            aria_role = (getattr(el, "CurrentAriaRole", "") or "").strip().lower()
+        except Exception:
+            aria_role = ""
+        if not aria_role and hasattr(el, "GetCurrentPropertyValue"):
+            try:
+                raw_role = el.GetCurrentPropertyValue(UIA_ARIA_ROLE_PROP)
+                if isinstance(raw_role, str):
+                    aria_role = raw_role.strip().lower()
+            except Exception:
+                pass
+        if aria_role in ("textbox", "searchbox"):
+            return True
+        loc_type = ""
+        try:
+            loc_type = (getattr(el, "CurrentLocalizedControlType", "") or "").strip().lower()
+        except Exception:
+            loc_type = ""
+        if loc_type in ("edit", "text box", "textbox", "rich edit", "תיבת טקסט", "עריכה"):
+            return True
+        # TextEditPattern is exposed by Windows UIA specifically for editable rich-text controls.
+        try:
+            if hasattr(el, "GetCurrentPattern") and el.GetCurrentPattern(UIA_TEXT_EDIT_PATTERN):
+                return True
+        except Exception:
+            pass
+        proc_low = (proc_name or "").lower()
         if ctype == UIA_DOCUMENT:
-            # In web browsers, normal web pages are UIA_DOCUMENT (read-only); only editable
-            # compose/rich-text documents (ValuePattern IsReadOnly == False) or dedicated editors
-            # (Word/Notepad/WordPad) count as editable.
+            # In web browsers, normal web pages are UIA_DOCUMENT (read-only); editable rich-text
+            # compose boxes either matched aria_role/TextEditPattern above or expose ro is False.
             if is_browser_process(proc_name):
                 return ro is False
-            proc_low = (proc_name or "").lower()
-            if any(p in proc_low for p in ("winword", "notepad", "wordpad", "outlook", "olk")):
+            if any(p in proc_low for p in ("winword", "notepad", "wordpad", "outlook", "olk", "windowsterminal", "powershell", "pwsh", "conhost", "cmd")):
                 return ro is not True
             return ro is False
         return False
@@ -2283,7 +2316,10 @@ class WindowInspector:
                 cur = uia.GetFocusedElement()
                 walker = uia.RawViewWalker
                 editable_el = None
-                for _ in range(4):
+                first_cur = cur
+                # Climb up to 6 ancestors so inner <p>/<span>/<div> nodes inside contenteditable
+                # rich editors (e.g. Claude prompt box) reach their role='textbox' container.
+                for _ in range(6):
                     if not cur:
                         break
                     if self._is_element_editable(cur, UIA, proc_name=proc):
@@ -2291,6 +2327,32 @@ class WindowInspector:
                         break
                     cur = walker.GetParentElement(cur) if hasattr(walker, "GetParentElement") else None
                 if editable_el is None:
+                    # Terminal emulators (Windows Terminal / PowerShell running Claude Code CLI)
+                    # accept pasted text directly at the prompt even when UIA exposes TermControl
+                    # as a custom/pane element.
+                    proc_low = (proc or "").lower()
+                    if any(p in proc_low for p in ("windowsterminal", "powershell", "pwsh", "conhost", "cmd")):
+                        try:
+                            w_rect = self._window_rect_of(hwnd) or (0, 0, 0, 0)
+                        except Exception:
+                            w_rect = (0, 0, 0, 0)
+                        return EditFocusContext(
+                            hwnd=hwnd,
+                            is_editable=True,
+                            has_selection=False,
+                            selected_text="",
+                            control_name="Terminal prompt",
+                            current_value="",
+                            rect=w_rect,
+                        )
+                    try:
+                        fc_type = getattr(first_cur, "CurrentControlType", 0) if first_cur else 0
+                        fc_cls = getattr(first_cur, "CurrentClassName", "") if first_cur else ""
+                        logging.debug(
+                            f"focused_edit_context: not editable (proc={proc!r}, ctype={fc_type}, cls={fc_cls!r})."
+                        )
+                    except Exception:
+                        pass
                     return EditFocusContext(hwnd=hwnd, is_editable=False)
                 sel_text = ""
                 try:

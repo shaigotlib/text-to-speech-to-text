@@ -2548,8 +2548,8 @@ class TestVerbalSectionsPlaybackAndDictation(unittest.TestCase):
 
     def test_selected_text_never_replaced_without_confirm_and_commands_identified(self):
         """Regression test:
-        1) Saying 'Translate' (even in writing mode, and even with EN text + EN keyboard) translates
-           EN->HE, reads the translation, and NEVER replaces the selection unless user says 'yes'.
+        1) Saying 'Translate to Hebrew' (even in writing mode) translates EN->HE regardless of EN
+           keyboard, asks the 2-second replace confirmation, and NEVER replaces unless confirmed.
         2) Saying 'read' / 'קרא' reads the selected text without modifying it.
         3) Dictating new text while text is selected asks confirmation before overwriting selection.
         4) Loose/unclear spoken commands while text is selected guess and ask confirmation first.
@@ -2587,16 +2587,16 @@ class TestVerbalSectionsPlaybackAndDictation(unittest.TestCase):
         )
 
         replies = [
-            ListenResult("speech", text="write", language="en"),        # enter writing mode
-            ListenResult("speech", text="Translate", language="en"),    # MUST translate (NOT type "Translate"!)
-            ListenResult("speech", text="no", language="en"),           # decline replacement -> original kept!
-            ListenResult("speech", text="hello there", language="en"),  # in writing mode with selection -> MUST ask!
-            ListenResult("speech", text="no", language="en"),           # decline overwrite!
-            ListenResult("speech", text="stop writing", language="en"),
-            ListenResult("speech", text="read", language="en"),         # reads selected text!
-            ListenResult("speech", text="בעברית", language="he"),       # ambiguous -> guesses translate to HE & asks!
-            ListenResult("speech", text="כן", language="he"),           # confirms -> translates & asks replace!
-            ListenResult("speech", text="כן", language="he"),           # confirms replace -> NOW replaces!
+            ListenResult("speech", text="write", language="en"),                # enter writing mode
+            ListenResult("speech", text="Translate to Hebrew", language="en"),  # MUST translate (NOT type!)
+            ListenResult("speech", text="no", language="en"),                   # decline replacement -> original kept!
+            ListenResult("speech", text="hello there", language="en"),          # in writing mode with selection -> MUST ask!
+            ListenResult("speech", text="no", language="en"),                   # decline overwrite!
+            ListenResult("speech", text="stop write", language="en"),           # 'stop write' exits writing, stays listening!
+            ListenResult("speech", text="read", language="en"),                 # reads selected text!
+            ListenResult("speech", text="בעברית", language="he"),               # ambiguous -> guesses translate to HE & asks!
+            ListenResult("speech", text="כן", language="he"),                   # confirms -> translates & asks 2s replace!
+            ListenResult("speech", text="כן", language="he"),                   # confirms replace -> NOW replaces!
             ListenResult("stopped"),
         ]
         listener = mock.MagicMock()
@@ -2625,7 +2625,6 @@ class TestVerbalSectionsPlaybackAndDictation(unittest.TestCase):
 
         # NEVER blindly pasted "Translate" or "hello there" over the selected text!
         self.assertEqual(inserted, [])
-        # Both "Translate" (EN text + EN keyboard -> auto EN->HE!) and confirmed "בעברית" translated properly!
         self.assertEqual(translated_calls, [("Hello world", "en", "he"), ("Hello world", "en", "he")])
         # Replaced ONLY ONCE — after the final explicit "כן"!
         self.assertEqual(replaced, ["שלום עולם"])
@@ -2635,6 +2634,163 @@ class TestVerbalSectionsPlaybackAndDictation(unittest.TestCase):
         self.assertIn(NOTICE_REPLACED["he"], notices)
         spoken = [c.args[0] for c in engine.speak.call_args_list]
         self.assertIn("Hello world", spoken)
+
+    def test_write_homophone_claude_editable_stop_write_and_2s_translate_confirm(self):
+        """Tests for approved plan:
+        1) Editable-box detection for Claude contenteditable (aria-role='textbox' without ValuePattern),
+           Windows 11 Notepad (RichEditD2DPT), and Windows Terminal (Claude Code), while rejecting
+           read-only web pages.
+        2) Whisper homophone 'Right?' in an editable box starts writing mode (never scrolls right!),
+           'start to write <text>' dictates inline, 'stop write' / 'הפסק לכתוב' stops writing while
+           staying in listening mode, and low-confidence word suggests Option 1 (write anyway) + 2 options.
+        3) Verbal 'translate' / 'תרגם' follows keyboard language like Ctrl+Alt+T (explicit language
+           overrides keyboard), asks exact prompt with 2-second timeout, and expires cleanly so the
+           next command is never swallowed.
+        """
+        from src.read_aloud_service import (
+            NOTICE_REPLACED,
+            NOTICE_STOPPED_WRITING,
+            PROMPT_REPLACE_TRANSLATION,
+            TRANSLATE_REPLACE_CONFIRM_SECONDS,
+            match_spoken_browser_scroll,
+            match_spoken_write_mode,
+        )
+        from src.window_inspector import EditFocusContext
+
+        # Bare "right"/"left" must NOT trigger scroll (prevents colliding with spoken "write"!)
+        self.assertIsNone(match_spoken_browser_scroll("right"))
+        self.assertIsNone(match_spoken_browser_scroll("Right?"))
+        self.assertIsNone(match_spoken_browser_scroll("left"))
+        self.assertEqual(match_spoken_browser_scroll("scroll right"), ("right", "normal"))
+        self.assertEqual(match_spoken_write_mode("Right?", in_editable=True), ("start_writing", None, ""))
+        self.assertIsNone(match_spoken_write_mode("Right?", in_editable=False))
+        self.assertEqual(match_spoken_write_mode("stop write"), ("stop_writing", None, ""))
+        self.assertEqual(match_spoken_write_mode("הפסק לכתוב"), ("stop_writing", None, ""))
+        self.assertEqual(
+            match_spoken_write_mode("start to write hello world"),
+            ("start_writing", None, "hello world"),
+        )
+
+        # 1) Editable-box UIA detection checks:
+        # 1a) Claude web/Desktop contenteditable prompt box (nested <p> inside role='textbox' div, NO ValuePattern)
+        win_chrome = El(50032, "Claude - Google Chrome", (0, 0, 1400, 900), hwnd=2100)
+        prompt_box = El(50026, "Write your prompt to Claude", (200, 700, 1100, 820), hwnd=2100, parent=win_chrome)
+        prompt_box.CurrentAriaRole = "textbox"
+        inner_p = El(50020, "", (210, 710, 1080, 750), hwnd=2100, parent=prompt_box)
+        insp_claude = WindowInspector(
+            backend=UiaBackend(client=FakeUia(inner_p, win_chrome), module=FakeUiaModule),
+            foreground_info=lambda: (2100, "Chrome_WidgetWin_1", "Claude - Google Chrome", "chrome.exe"),
+            window_rect_of=lambda h: (0, 0, 1400, 900),
+        )
+        ctx_claude = insp_claude.focused_edit_context()
+        self.assertTrue(ctx_claude.is_editable)
+        self.assertIn("Claude", ctx_claude.control_name)
+
+        # 1b) Read-only Chrome web page (UIA_DOCUMENT without aria-role='textbox' or ValuePattern) -> NOT editable!
+        ro_doc = El(50030, "Wikipedia", (0, 80, 1400, 900), hwnd=2101, parent=win_chrome)
+        insp_ro = WindowInspector(
+            backend=UiaBackend(client=FakeUia(ro_doc, win_chrome), module=FakeUiaModule),
+            foreground_info=lambda: (2101, "Chrome_WidgetWin_1", "Wikipedia - Google Chrome", "chrome.exe"),
+            window_rect_of=lambda h: (0, 0, 1400, 900),
+        )
+        self.assertFalse(insp_ro.focused_edit_context().is_editable)
+
+        # 1c) Windows Terminal (Claude Code CLI) -> editable!
+        wt_win = El(50032, "Claude Code", (0, 0, 1200, 800), hwnd=2102)
+        wt_pane = El(50033, "TermControl", (10, 40, 1190, 790), hwnd=2102, parent=wt_win)
+        insp_wt = WindowInspector(
+            backend=UiaBackend(client=FakeUia(wt_pane, wt_win), module=FakeUiaModule),
+            foreground_info=lambda: (2102, "CASCADIA_HOSTING_WINDOW_CLASS", "Claude Code", "WindowsTerminal.exe"),
+            window_rect_of=lambda h: (0, 0, 1200, 800),
+        )
+        self.assertTrue(insp_wt.focused_edit_context().is_editable)
+
+        # 2) End-to-end write homophone ('Right?'), low-confidence 3 options, 'stop write', and
+        #    verbal 'translate' with 2-second confirmation timeout + clean recovery!
+        snap = self._rich_snapshot()
+        inserted = []
+        replaced = []
+        scrolled = []
+        confirm_timeouts = []
+        kb_lang_box = ["en"]
+
+        capturer = mock.MagicMock()
+        capturer.insert_text.side_effect = lambda t: inserted.append(t) or True
+        capturer.replace_selected_text.side_effect = lambda t: replaced.append(t) or True
+        capturer.has_speakable_content.side_effect = lambda t: bool(t and any(c.isalnum() for c in t))
+
+        edit_ctx_box = [EditFocusContext(hwnd=1100, is_editable=True, has_selection=False, control_name="Prompt")]
+        inspector = mock.MagicMock()
+        inspector.inspect_focused.return_value = snap
+        inspector.focused_edit_context.side_effect = lambda: edit_ctx_box[0]
+
+        model = mock.MagicMock()
+        model.chat_text.return_value = "their\nthere"
+        assistant = WindowAssistant(local_model_getter=lambda: model)
+
+        replies = [
+            ListenResult("speech", text="Right?", language="en"),                      # homophone -> enters writing mode!
+            ListenResult("speech", text="hello Claude", language="en"),                # dictated!
+            ListenResult("speech", text="thair", language="en", low_confidence=True),  # offers Option 1 anyway + 2 close!
+            ListenResult("speech", text="1", language="en"),                           # chooses Option 1 (write anyway)!
+            ListenResult("speech", text="stop write", language="en"),                  # stops writing, stays listening!
+            ListenResult("speech", text="start to write good morning", language="en"), # inline start+write!
+            ListenResult("speech", text="הפסק לכתוב", language="he"),                  # Hebrew stop writing!
+            # Now select English text & test verbal 'translate' with EN keyboard -> reads as-is (no replace prompt)!
+            ListenResult("speech", text="translate", language="en"),
+            # Now explicit 'translate to hebrew' -> asks 2s replace prompt, times out (no replace!), then next cmd works!
+            ListenResult("speech", text="translate to hebrew", language="en"),
+            ListenResult("timeout"),                                                   # 2-second timeout!
+            # Next command right after 2s timeout is NOT swallowed: translates & user says 'כן' -> replaces!
+            ListenResult("speech", text="translate to hebrew", language="en"),
+            ListenResult("speech", text="כן", language="he"),
+            ListenResult("stopped"),
+        ]
+        listener = mock.MagicMock()
+        listener.is_available.return_value = True
+
+        def fake_listen(stop_ev, **kw):
+            if kw.get("silence_timeout_s") == TRANSLATE_REPLACE_CONFIRM_SECONDS:
+                confirm_timeouts.append(kw.get("silence_timeout_s"))
+            nxt = replies.pop(0) if replies else ListenResult("stopped")
+            # Switch edit_ctx to have selected text once we reach the translate steps
+            if nxt.text in ("translate", "translate to hebrew"):
+                edit_ctx_box[0] = EditFocusContext(
+                    hwnd=1100, is_editable=True, has_selection=True, selected_text="Hello world"
+                )
+            return nxt
+
+        listener.listen_once.side_effect = fake_listen
+        engine = mock.MagicMock()
+        engine.is_speaking.return_value = False
+        engine.is_paused.return_value = False
+        engine.has_hebrew_voice.return_value = True
+        engine.is_hebrew.return_value = False
+
+        svc = ReadAloudService(
+            engine=engine, capturer=capturer, hotkey_mgr=mock.MagicMock(),
+            feedback_beeps=False, keyboard_language_fn=lambda: kb_lang_box[0],
+            window_inspector=inspector, window_assistant=assistant, voice_listener=listener,
+            browser_scroll_fn=lambda *a: scrolled.append(a) or True,
+        )
+        svc._translate_for_images = lambda txt, src, dst: "שלום עולם"
+        svc.on_voice_listen_pressed()
+        svc._listen_thread.join(timeout=3.0)
+
+        # 'Right?' NEVER scrolled!
+        self.assertEqual(scrolled, [])
+        # Dictated all 3 texts cleanly (including Option 1 write-anyway and inline 'start to write')
+        self.assertEqual(inserted, ["hello Claude ", "thair ", "good morning "])
+        # Low-confidence prompt explicitly mentioned Option 1 write anyway + Option 2 + Option 3
+        notices = [c.args[0] for c in engine.say_notice.call_args_list]
+        self.assertTrue(any("Option 1: write thair anyway" in n and "Option 2: their" in n for n in notices))
+        self.assertIn(NOTICE_STOPPED_WRITING["en"], notices)
+        self.assertIn(NOTICE_STOPPED_WRITING["he"], notices)
+        # 2-second confirmation was used for both explicit translations; replaced ONLY on the confirmed one!
+        self.assertEqual(confirm_timeouts, [2.0, 2.0])
+        self.assertIn(PROMPT_REPLACE_TRANSLATION["en"], notices)
+        self.assertEqual(replaced, ["שלום עולם"])
+        self.assertIn(NOTICE_REPLACED["en"], notices)
 
     def test_ctrl_alt_t_editable_asks_to_replace_while_readonly_only_reads(self):
         from src.read_aloud_service import NOTICE_KEPT_ORIGINAL, NOTICE_REPLACED, PROMPT_REPLACE_TRANSLATION
