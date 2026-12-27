@@ -91,8 +91,9 @@ Designed to make reading, navigating forms, and writing intuitive and fully hand
 - **Verbal playback & reading controls during `Ctrl + Alt + L`:**
   - **`"Describe the focused window"` / `"תאר את החלון שבפוקוס"`**: Runs the numbered `Ctrl + Alt + D` description while staying in listening mode.
   - **`"Forward"` / `"קדימה"`** while actively reading/paused: Skips 1 word forward — repeating it in sequence (e.g., *"forward forward forward"* or *"קדימה קדימה"* or *"forward 3"*) jumps that many words in one shot.
-  - **`"Backward"` / `"Back"` / `"אחורה"`** while actively reading/paused: Moves 1 word backward — repeating it in sequence jumps that many words backward in one shot.
-  - **`"Faster"` / `"מהר יותר"`** and **`"Slower"` / `"לאט יותר"`** while reading: Increases or decreases speech speed immediately from your current position.
+  - **`"Backward"` / `"Back"` / `"אחורה"`** while actively reading/paused: Moves 1 word backward — repeating it in sequence (e.g., *"back back back"*) jumps that many words backward in one shot.
+  - **`"Faster"` / `"Fast"` / `"מהר יותר"`** and **`"Slower"` / `"Slow"` / `"לאט יותר"`**: Increases or decreases speech speed immediately (repeating e.g. *"fast fast fast"* steps multiple levels at once) and resumes reading from your current position.
+  - **`"Continue"` / `"Resume"` / `"המשך"`**: Resumes paused reading right where you interrupted it (if a voice barge-in wasn't understood, the tool clearly tells you and suggests repeating or saying *"continue"* / *"המשך"*).
   - **Drill-down Q&A & open submenus:** Also supports asking by area name, item number, sentence/paragraph number, forms & clickable buttons, open submenus (Windows 11 Notepad WinUI 3, Notepad++ Win32, etc.), and grounded questions strictly about the focused window.
 - **Context-aware scrolling in ANY focused window during `Ctrl + Alt + L`:**
   - Say **`"scroll down"`** / **`"גלול למטה"`**, **`"scroll up"`** / **`"גלול למעלה"`**, **`"scroll left"`** / **`"גלול שמאלה"`**, **`"scroll right"`** / **`"גלול ימינה"`** (plus *"a little"* / *"a lot"* / *"קצת"* / *"הרבה"*, *"scroll to top"* / *"לראש העמוד"*, *"scroll to bottom"* / *"לתחתית העמוד"*).
@@ -177,7 +178,7 @@ Create this JSON file to override any defaults (all keys optional; restart the a
 - `"diagram_device": "cpu"` forces CPU even when CUDA is installed (`"auto"` is the default).
 - `"translation_gemma_enabled": false` uses Opus-MT for both directions even if TranslateGemma is installed.
 - Thread & timeout overrides: `diagram_threads`, `translation_gemma_threads`, `translation_gemma_start_timeout_seconds`, `translation_gemma_sentence_timeout_seconds`.
-- Voice command overrides: `voice_silence_timeout_seconds` (`30`), `voice_device` (`"cpu"` by default, or `"cuda"`), `voice_idle_unload_minutes` (`5`).
+- Voice command overrides: `voice_silence_timeout_seconds` (`30`), `voice_device` (`"auto"` by default — uses CUDA for ~0.3 s transcription when NVIDIA GPU + CUDA runtime are installed, otherwise CPU; set `"cpu"` to force CPU), `voice_idle_unload_minutes` (`5`).
 
 ---
 

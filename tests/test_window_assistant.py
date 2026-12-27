@@ -2598,6 +2598,164 @@ class TestVerbalSectionsPlaybackAndDictation(unittest.TestCase):
         self.assertEqual(replaced_ro, [])
         engine_ro.say_notice.assert_not_called()
 
+    def test_voice_barge_in_back_fast_unclear_and_continue_preserve_document(self):
+        """Regression test for live user report:
+        1) Barge-in during reading preserves _current_doc & word index ('back back back' -> -3 words).
+        2) Repeated 'fast fast fast' increases rate +3 and resumes reading; 'faster' when idle adjusts rate & speaks notice.
+        3) Unclear barge-in speaks NOTICE_BARGE_IN_UNCLEAR and 'continue' / 'המשך' resumes from exact paused word.
+        4) VoiceListener returns ListenResult('unclear') when a barge-in utterance transcribes empty/hallucination.
+        """
+        from src.read_aloud_service import (
+            NOTICE_BARGE_IN_UNCLEAR,
+            NOTICE_SPEED_FASTER,
+            match_spoken_playback_nav,
+        )
+        from src.text_model import TextDocument
+        from src.voice_listener import VoiceListener
+
+        # Parser checks for repeated fast/slow/back and continue/resume
+        self.assertEqual(match_spoken_playback_nav("Back, back, back."), ("backward", 3))
+        self.assertEqual(match_spoken_playback_nav("Fast, fast, fast."), ("faster", 3))
+        self.assertEqual(match_spoken_playback_nav("slow slow"), ("slower", 2))
+        self.assertEqual(match_spoken_playback_nav("מהר מהר"), ("faster", 2))
+        self.assertEqual(match_spoken_playback_nav("continue"), ("continue", 1))
+        self.assertEqual(match_spoken_playback_nav("המשך"), ("continue", 1))
+
+        # Service barge-in sequence:
+        # Step 1: User starts reading via Ctrl+Alt+R while listening -> barge-in + "Back, back, back." -> word 6 - 3 = 3
+        # Step 2: Barge-in + "Fast, fast, fast." -> rate 0 -> +3 and resumes from word 3
+        # Step 3: Barge-in + unclear -> says NOTICE_BARGE_IN_UNCLEAR (without losing paused doc/word 3)
+        # Step 4: User says "continue" -> resumes from word 3!
+        # Step 5: User says "stop" then "Faster!" while idle -> rate +3 -> +4 and speaks NOTICE_SPEED_FASTER
+        snap = self._rich_snapshot()
+        doc = TextDocument("zero one two three four five six seven eight nine ten")
+        engine = mock.MagicMock()
+        engine.is_speaking.return_value = False
+        engine.is_paused.return_value = False
+        engine.has_hebrew_voice.return_value = True
+        engine.is_hebrew.return_value = False
+        rate_box = [0]
+        word_box = [6]
+        engine.get_rate.side_effect = lambda: rate_box[0]
+        engine.set_rate.side_effect = lambda r: rate_box.__setitem__(0, r)
+        engine.get_current_word_index.side_effect = lambda d: word_box[0]
+        engine.pause.return_value = True
+
+        def fake_seek(d, idx):
+            word_box[0] = idx
+
+        engine.seek_and_play.side_effect = fake_seek
+
+        step = [0]
+        listener = mock.MagicMock()
+        listener.is_available.return_value = True
+        svc_ref = [None]
+
+        def fake_listen_once(stop_ev, hint_language="en", silence_timeout_s=None,
+                             on_speech_end=None, on_transcribe_empty=None,
+                             is_tts_speaking=None, on_barge_in=None):
+            idx = step[0]
+            step[0] += 1
+            if idx == 0:
+                # Simulate user pressing Ctrl+Alt+R after Ctrl+Alt+L started, then barging in!
+                svc_ref[0]._current_doc = doc
+                word_box[0] = 6
+                on_barge_in()
+                # Simulate DocCacheCleanup firing while paused/transcribing — must NOT wipe doc!
+                svc_ref[0]._current_doc = None
+                return ListenResult("speech", text="Back, back, back.", language="en")
+            if idx == 1:
+                word_box[0] = 3
+                on_barge_in()
+                return ListenResult("speech", text="Fast, fast, fast.", language="en")
+            if idx == 2:
+                word_box[0] = 7
+                on_barge_in()
+                return ListenResult("unclear", language="en")
+            if idx == 3:
+                # Even if notice finished and engine word index reset to 0, 'continue' resumes word 7!
+                word_box[0] = 0
+                return ListenResult("speech", text="continue", language="en")
+            if idx == 4:
+                return ListenResult("speech", text="stop", language="en")
+            if idx == 5:
+                svc_ref[0]._current_doc = None
+                return ListenResult("speech", text="Faster!", language="en")
+            return ListenResult("stopped")
+
+        listener.listen_once.side_effect = fake_listen_once
+        inspector = mock.MagicMock()
+        inspector.inspect_focused.return_value = snap
+        svc = ReadAloudService(
+            engine=engine, capturer=mock.MagicMock(), hotkey_mgr=mock.MagicMock(),
+            feedback_beeps=False, keyboard_language_fn=lambda: "en",
+            window_inspector=inspector, window_assistant=WindowAssistant(local_model_getter=lambda: None),
+            voice_listener=listener, doc_clear_delay=0.0,
+        )
+        svc_ref[0] = svc
+        svc.on_voice_listen_pressed()
+        svc._listen_thread.join(timeout=3.0)
+
+        seek_indices = [c.args[1] for c in engine.seek_and_play.call_args_list]
+        self.assertEqual(seek_indices, [3, 3, 7])
+        self.assertEqual([c.args[0] for c in engine.set_rate.call_args_list], [3, 4])
+        notices = [c.args[0] for c in engine.say_notice.call_args_list]
+        self.assertIn(NOTICE_BARGE_IN_UNCLEAR["en"], notices)
+        self.assertIn(NOTICE_SPEED_FASTER["en"], notices)
+
+        # VoiceListener unit check: barge-in utterance that transcribes empty/hallucination -> status="unclear"
+        import numpy as np
+
+        tts_chunk = np.full(1600, 0.01, dtype=np.float32)
+        loud_chunk = np.full(1600, 0.20, dtype=np.float32)
+        quiet_chunk = np.zeros(1600, dtype=np.float32)
+        chunks = [tts_chunk] * 4 + [loud_chunk] * 6 + [quiet_chunk] * 10
+        fake_now = [0.0]
+
+        class FakeMic:
+            def __init__(self):
+                self._i = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read_chunk(self, stop_ev):
+                fake_now[0] += 0.1
+                if self._i < len(chunks):
+                    c = chunks[self._i]
+                    self._i += 1
+                    return c
+                return None
+
+        fake_transcriber = mock.MagicMock()
+        fake_transcriber.is_available.return_value = True
+        fake_transcriber.transcribe.return_value = ("", "en")
+        fake_transcriber.last_avg_logprob = None
+        vl = VoiceListener(
+            transcriber=fake_transcriber,
+            mic_factory=FakeMic,
+            silence_timeout_s=5.0,
+            clock=lambda: fake_now[0],
+        )
+        barged = []
+        tts_on = [True]
+
+        def on_bi():
+            barged.append(True)
+            tts_on[0] = False
+
+        res = vl.listen_once(
+            threading.Event(),
+            hint_language="en",
+            is_tts_speaking=lambda: tts_on[0],
+            on_barge_in=on_bi,
+        )
+        self.assertTrue(barged)
+        self.assertEqual(res.status, "unclear")
+
 
 class TestVoiceComponentManifest(unittest.TestCase):
     def test_voice_commands_component_is_pinned(self):

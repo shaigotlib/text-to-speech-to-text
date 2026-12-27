@@ -184,6 +184,18 @@ PROMPT_CMD_OR_WRITE = {
     LANG_EN: "Should I run that as a command, or write it as text? Say command, write, or cancel.",
     LANG_HE: "האם לבצע את זה כפקודה או לכתוב את זה כטקסט? אמור פקודה, כתוב, או בטל.",
 }
+NOTICE_BARGE_IN_UNCLEAR = {
+    LANG_EN: "I didn't understand. Please repeat, or say continue to resume reading.",
+    LANG_HE: "לא הבנתי. אנא חזור על הפקודה, או אמור המשך כדי להמשיך בהקראה.",
+}
+NOTICE_SPEED_FASTER = {
+    LANG_EN: "Faster.",
+    LANG_HE: "מהר יותר.",
+}
+NOTICE_SPEED_SLOWER = {
+    LANG_EN: "Slower.",
+    LANG_HE: "לאט יותר.",
+}
 
 
 def _clean_spoken_cmd(text: str) -> str:
@@ -208,16 +220,24 @@ def match_spoken_describe_window(text: str) -> bool:
 
 
 def match_spoken_playback_nav(text: str) -> Optional[tuple]:
-    """Match spoken playback commands while actively reading/paused:
+    """Match spoken playback commands (English & Hebrew):
     - ('forward', N) for 'forward', 'forward forward forward', 'forward 3', 'קדימה קדימה', ...
-    - ('backward', N) for 'backward', 'backword', 'back', 'אחורה אחורה', ...
-    - ('faster', 1) for 'faster', 'מהר יותר'
-    - ('slower', 1) for 'slower', 'slover', 'לאט יותר'
+    - ('backward', N) for 'backward', 'backword', 'back', 'back back back', 'אחורה אחורה', ...
+    - ('faster', N) for 'faster', 'fast', 'fast fast fast', 'faster faster', 'מהר יותר', 'מהר מהר'
+    - ('slower', N) for 'slower', 'slover', 'slow', 'slow slow', 'לאט יותר', 'לאט לאט'
+    - ('continue', 1) for 'continue', 'resume', 'keep reading', 'המשך', 'תמשיך'
     Returns None if not a playback command."""
     cleaned = _clean_spoken_cmd(text)
     if not cleaned:
         return None
     low = cleaned.lower()
+
+    if re.match(
+        r"^(?:please\s+)?(?:continue|resume|keep\s+reading|go\s+on)(?:\s+reading)?(?:\s+please)?$|"
+        r"^(?:בבקשה\s+)?(?:המשך|תמשיך|להמשיך)(?:\s+(?:להקריא|לקרוא|בקריאה))?(?:\s+בבקשה)?$",
+        low,
+    ):
+        return ("continue", 1)
 
     if re.match(
         r"^(?:please\s+)?(?:(?:read|speak|talk|go)\s+)?(?:faster|speed\s+up)(?:\s+please)?$|"
@@ -232,12 +252,23 @@ def match_spoken_playback_nav(text: str) -> Optional[tuple]:
     ):
         return ("slower", 1)
 
-    # Repeated or counted forward/backward jumps: "forward forward forward", "קדימה קדימה", "back 3"
-    fwd_toks = {"forward", "forwards", "next", "קדימה"}
-    bwd_toks = {"backward", "backwards", "backword", "backwords", "back", "previous", "אחורה"}
-    tokens = [t for t in low.split() if t not in ("please", "בבקשה", "word", "words", "מילה", "מילים", "move", "skip", "jump", "go")]
+    tokens = [
+        t for t in low.split()
+        if t not in ("please", "בבקשה", "word", "words", "מילה", "מילים", "move", "skip", "jump", "go", "read", "speak", "יותר")
+    ]
     if not tokens:
         return None
+
+    fast_toks = {"fast", "faster", "quicker", "מהר"}
+    slow_toks = {"slow", "slower", "slover", "לאט"}
+    if all(t in fast_toks for t in tokens):
+        return ("faster", min(4, len(tokens)))
+    if all(t in slow_toks for t in tokens):
+        return ("slower", min(4, len(tokens)))
+
+    # Repeated or counted forward/backward jumps: "forward forward forward", "back back back", "קדימה קדימה", "back 3"
+    fwd_toks = {"forward", "forwards", "next", "קדימה"}
+    bwd_toks = {"backward", "backwards", "backword", "backwords", "back", "previous", "אחורה"}
     if all(t in fwd_toks for t in tokens):
         return ("forward", min(20, len(tokens)))
     if all(t in bwd_toks for t in tokens):
@@ -751,6 +782,7 @@ class ReadAloudService:
         self._writing_mode = False
         self._dictation_lang: Optional[str] = None
         self._active_section = None
+        self._voice_barge_in_active = False
         if self._clipboard_watcher is None and isinstance(self.capturer, TextCapturer):
             from src.clipboard_watch import ClipboardImageWatcher
 
@@ -967,7 +999,12 @@ class ReadAloudService:
                 if self._doc_gen != gen or self._current_doc is not doc:
                     return
             try:
-                busy = bool(self.engine.is_speaking() or self.engine.is_paused() or self._navigating_links)
+                busy = bool(
+                    self.engine.is_speaking()
+                    or self.engine.is_paused()
+                    or self._navigating_links
+                    or self._voice_barge_in_active
+                )
             except Exception:
                 busy = False
             if busy:
@@ -1533,7 +1570,7 @@ class ReadAloudService:
 
             s = load_settings()
             transcriber = WhisperTranscriber(
-                device_pref=str(s.get("voice_device", "cpu")),
+                device_pref=str(s.get("voice_device", "auto")),
                 idle_seconds=60.0 * float(s.get("voice_idle_unload_minutes", 5)),
             )
             timeout = self._silence_timeout_s
@@ -1696,8 +1733,10 @@ class ReadAloudService:
                                 timeout_s: Optional[float], on_speech_end, on_transcribe_empty,
                                 is_tts_speaking, on_barge_in):
         fn = self.voice_listener.listen_once
+        target = getattr(fn, "side_effect", None)
+        inspect_fn = target if callable(target) else fn
         try:
-            params = inspect.signature(fn).parameters
+            params = inspect.signature(inspect_fn).parameters
         except (TypeError, ValueError):
             params = {}
         kwargs = {
@@ -1724,19 +1763,35 @@ class ReadAloudService:
         except Exception:
             return False
 
-    def _apply_verbal_speed_change(self, delta: int) -> None:
-        """Apply +1 (faster) or -1 (slower) speech speed immediately, continuing from current word."""
+    def _apply_verbal_speed_change(
+        self,
+        delta: int,
+        doc_override: Optional[TextDocument] = None,
+        word_idx_override: Optional[int] = None,
+        notice_lang: str = LANG_EN,
+    ) -> None:
+        """Apply +delta (faster) or -delta (slower) speech speed immediately; if a document was
+        being read (or just paused via barge-in), resume from the current word at the new rate."""
         current_rate = self.engine.get_rate()
         new_rate = max(-10, min(10, current_rate + delta))
         self.engine.set_rate(new_rate)
         logging.info(f"Verbal speech speed change: {current_rate} -> {new_rate}")
-        if self._current_doc and self._current_doc.total_words > 0:
+        doc = doc_override or self._current_doc
+        if doc is not None and doc.total_words > 0:
             try:
-                cur_idx = self.engine.get_current_word_index(self._current_doc)
-                self.engine.seek_and_play(self._current_doc, cur_idx)
-                self._set_current_doc(self._current_doc)
+                cur_idx = (
+                    doc.clamp_word_index(word_idx_override)
+                    if word_idx_override is not None
+                    else self.engine.get_current_word_index(doc)
+                )
+                self._enable_navigation_hotkeys()
+                self.engine.seek_and_play(doc, cur_idx)
+                self._set_current_doc(doc)
+                return
             except Exception:
                 pass
+        notice = NOTICE_SPEED_FASTER[notice_lang] if delta > 0 else NOTICE_SPEED_SLOWER[notice_lang]
+        self.engine.say_notice(notice)
 
     def _announce_editable_field(self, edit_ctx, lang: str, section_num: Optional[int] = None) -> None:
         """Speak the purpose (and current value, if any) of a newly focused editable field."""
@@ -1764,9 +1819,14 @@ class ReadAloudService:
         cue = getattr(self.engine, "cue", None)
         snapshot_box = [snapshot]
         refreshed_for_utterance = [False]
+        barge_in_doc_box: List[Optional[TextDocument]] = [None]
+        barge_in_word_box: List[Optional[int]] = [None]
+        barge_in_occurred = [False]
+        barge_in_awaiting_resume = [False]
         self._writing_mode = False
         self._dictation_lang = None
         self._active_section = None
+        self._voice_barge_in_active = False
         pending_confirm: Optional[dict] = None
 
         def cue_start() -> None:
@@ -1792,19 +1852,38 @@ class ReadAloudService:
                 return False
 
         def on_barge_in() -> None:
-            logging.info("Ctrl+Alt+L: voice barge-in detected; interrupting current speech.")
+            logging.info("Ctrl+Alt+L: voice barge-in detected; pausing active speech for command.")
             self._cancel_pending_voice_answer()
             cue_stop()
-            # Keep _current_doc intact while interrupting so verbal 'forward'/'backward'/'faster'/'slower'
-            # spoken right over active speech can still act on the active reading!
-            self.engine.stop()
+            # Snapshot the currently read document & word index BEFORE stopping so DocCacheCleanup
+            # cannot wipe _current_doc while the user finishes speaking & Whisper transcribes!
+            # If we are currently speaking NOTICE_BARGE_IN_UNCLEAR, keep the previously saved doc/word.
+            self._voice_barge_in_active = True
+            barge_in_occurred[0] = True
+            if not barge_in_awaiting_resume[0]:
+                cur_doc = self._current_doc
+                if cur_doc is not None and cur_doc.total_words > 0:
+                    barge_in_doc_box[0] = cur_doc
+                    try:
+                        barge_in_word_box[0] = self.engine.get_current_word_index(cur_doc)
+                    except Exception:
+                        barge_in_word_box[0] = 0
+            try:
+                if not self.engine.pause():
+                    self.engine.stop()
+            except Exception:
+                self.engine.stop()
 
         def on_speech_end() -> None:
             # Play the soft "thinking" beep only while transcribing and computing the answer.
             cue_start()
+            # During a voice barge-in interruption, skip synchronous UIA/screenshot capture so
+            # Whisper transcribes immediately with zero extra latency!
+            if barge_in_occurred[0]:
+                return
             try:
                 # Capture the live focused window (including any currently open popup menu) at
-                # the moment the user finishes speaking, before Whisper transcription takes ~5 s.
+                # the moment the user finishes speaking, before Whisper transcription takes ~0.3-5 s.
                 fresh = self.window_inspector.inspect_focused(include_screenshot=True)
                 if fresh is not None and fresh.has_content():
                     snapshot_box[0] = fresh
@@ -1823,12 +1902,14 @@ class ReadAloudService:
             while not stop_event.is_set():
                 lang = self._dictation_lang or norm_lang(self._keyboard_language()) or initial_lang
                 refreshed_for_utterance[0] = False
+                barge_in_occurred[0] = False
                 was_reading_before = self._is_reading_active()
                 res, supports_barge_in = self._listen_once_with_hooks(
                     stop_event, lang, timeout_s,
                     on_speech_end, on_transcribe_empty,
                     is_tts_speaking, on_barge_in,
                 )
+                self._voice_barge_in_active = False
                 if stop_event.is_set() or res.status == "stopped":
                     cue_stop()
                     break
@@ -1843,6 +1924,20 @@ class ReadAloudService:
                     cue_stop()
                     logging.error(f"Ctrl+Alt+L: listening error: {res.error}")
                     break
+                if res.status == "unclear":
+                    # Barge-in interrupted active reading but Whisper could not recognize the command:
+                    # communicate clearly and offer to repeat or say "continue" to resume reading!
+                    cue_stop()
+                    barge_in_awaiting_resume[0] = barge_in_doc_box[0] is not None
+                    unclear_lang = self._notice_lang(norm_lang(self._keyboard_language()) or res.language or lang)
+                    logging.info("Ctrl+Alt+L: voice barge-in utterance was unclear; prompting user to repeat or continue.")
+                    self.engine.say_notice(NOTICE_BARGE_IN_UNCLEAR[unclear_lang])
+                    if supports_barge_in:
+                        if isinstance(self.engine, SpeechEngine):
+                            stop_event.wait(0.25)
+                    else:
+                        self._wait_speech_finish(stop_event)
+                    continue
                 if not (res.status == "speech" and res.text):
                     continue
 
@@ -1871,6 +1966,12 @@ class ReadAloudService:
                             stop_event.wait(0.25)
                     else:
                         self._wait_speech_finish(stop_event)
+
+                def _settle_after_playback_start() -> None:
+                    # Brief settle so async SAPI5 playback flips is_speaking()=True before mic barge-in
+                    # check, without ever blocking until a full document finishes reading.
+                    if supports_barge_in and isinstance(self.engine, SpeechEngine):
+                        stop_event.wait(0.25)
 
                 def _execute_section_action(snap_now, sec_cmd: dict, reply_lang: str) -> None:
                     act = sec_cmd["action"]
@@ -2050,26 +2151,81 @@ class ReadAloudService:
                 # 2. Spoken stop-speech interrupt
                 if _SPOKEN_STOP_SPEECH_RE.match(spoken_q):
                     cue_stop()
+                    barge_in_awaiting_resume[0] = False
+                    barge_in_doc_box[0] = None
+                    barge_in_word_box[0] = None
                     logging.info(f"Ctrl+Alt+L: spoken stop-speech interrupt ({spoken_q!r}).")
                     self.engine.stop()
                     continue
 
-                # 3. Verbal playback controls while actively reading/paused (forward/backward xN, faster/slower)
+                # 3. Verbal playback controls (forward/backward xN, faster/slower, continue/resume)
                 playback_cmd = match_spoken_playback_nav(spoken_q)
-                reading_now = was_reading_before or self._is_reading_active()
-                if playback_cmd is not None and reading_now and self._current_doc and self._current_doc.total_words > 0:
-                    cue_stop()
+                active_doc = self._current_doc or barge_in_doc_box[0]
+                reading_now = (
+                    was_reading_before
+                    or barge_in_occurred[0]
+                    or barge_in_awaiting_resume[0]
+                    or self._is_reading_active()
+                )
+                if playback_cmd is not None:
                     pb_act, pb_count = playback_cmd
-                    logging.info(f"Ctrl+Alt+L: verbal playback command ({spoken_q!r}) -> {pb_act} x{pb_count}.")
-                    if pb_act == "forward":
-                        self._apply_word_navigation(pb_count)
-                    elif pb_act == "backward":
-                        self._apply_word_navigation(-pb_count)
-                    elif pb_act == "faster":
-                        self._apply_verbal_speed_change(+1)
-                    elif pb_act == "slower":
-                        self._apply_verbal_speed_change(-1)
-                    continue
+                    use_saved_word = (
+                        (barge_in_occurred[0] or barge_in_awaiting_resume[0])
+                        and barge_in_word_box[0] is not None
+                    )
+                    if pb_act in ("faster", "slower"):
+                        cue_stop()
+                        barge_in_awaiting_resume[0] = False
+                        logging.info(f"Ctrl+Alt+L: verbal speed command ({spoken_q!r}) -> {pb_act} x{pb_count}.")
+                        delta = pb_count if pb_act == "faster" else -pb_count
+                        resume_doc = active_doc if (reading_now and active_doc is not None and active_doc.total_words > 0) else None
+                        resume_idx = barge_in_word_box[0] if (resume_doc is barge_in_doc_box[0] and use_saved_word) else None
+                        self._apply_verbal_speed_change(
+                            delta, doc_override=resume_doc, word_idx_override=resume_idx, notice_lang=notice_lang
+                        )
+                        if resume_doc is not None:
+                            _settle_after_playback_start()
+                        else:
+                            _settle_after_notice()
+                        continue
+                    if pb_act == "continue" and active_doc is not None and active_doc.total_words > 0:
+                        cue_stop()
+                        barge_in_awaiting_resume[0] = False
+                        resume_idx = (
+                            barge_in_word_box[0]
+                            if barge_in_word_box[0] is not None
+                            else self.engine.get_current_word_index(active_doc)
+                        )
+                        logging.info(f"Ctrl+Alt+L: resuming reading from word {resume_idx}.")
+                        self._enable_navigation_hotkeys()
+                        self.engine.seek_and_play(active_doc, active_doc.clamp_word_index(resume_idx))
+                        self._set_current_doc(active_doc)
+                        _settle_after_playback_start()
+                        continue
+                    if pb_act in ("forward", "backward") and (reading_now or barge_in_doc_box[0] is not None) and active_doc is not None and active_doc.total_words > 0:
+                        cue_stop()
+                        barge_in_awaiting_resume[0] = False
+                        delta = pb_count if pb_act == "forward" else -pb_count
+                        base_idx = (
+                            barge_in_word_box[0]
+                            if use_saved_word
+                            else self.engine.get_current_word_index(active_doc)
+                        )
+                        target_idx = active_doc.clamp_word_index(base_idx + delta)
+                        barge_in_word_box[0] = target_idx
+                        logging.info(
+                            f"Ctrl+Alt+L: verbal playback command ({spoken_q!r}) -> {pb_act} x{pb_count} "
+                            f"(word {base_idx} -> {target_idx})."
+                        )
+                        self._enable_navigation_hotkeys()
+                        self.engine.seek_and_play(active_doc, target_idx)
+                        self._set_current_doc(active_doc)
+                        _settle_after_playback_start()
+                        continue
+                # User moved on to a non-playback command: clear any stale barge-in resume snapshot.
+                barge_in_awaiting_resume[0] = False
+                barge_in_doc_box[0] = None
+                barge_in_word_box[0] = None
 
                 # 4. Write-mode toggle & dictation language commands ('write', 'stop writing', 'write in Hebrew/English')
                 write_cmd = match_spoken_write_mode(spoken_q)
@@ -2373,6 +2529,7 @@ class ReadAloudService:
             logging.error(f"Ctrl+Alt+L listen loop failed: {e!r}")
         finally:
             cue_stop()
+            self._voice_barge_in_active = False
             self._writing_mode = False
             self._dictation_lang = None
             if self._window_assistant is not None and hasattr(self._window_assistant, "reset_session"):
