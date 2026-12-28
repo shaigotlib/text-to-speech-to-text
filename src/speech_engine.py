@@ -28,11 +28,155 @@ from src.text_chunker import (
     split_language_runs,
 )
 
-__all__ = ["SpeechEngine", "SynthResult", "StreamHandle"]
+__all__ = ["SpeechEngine", "SynthResult", "StreamHandle", "get_default_audio_output_id", "ensure_process_audio_unmuted"]
 
 # SAPI 5 Flags
 SVS_FLAGS_ASYNC = 1
 SVS_PURGE_BEFORE_SPEAK = 2
+
+
+def _wasapi_default_device():
+    """Return the Windows Core Audio default render IMMDevice (eRender=0, eConsole=0), or None."""
+    import comtypes
+    from comtypes import CLSCTX_ALL, COMMETHOD, GUID, IUnknown
+    from ctypes import POINTER, c_int, c_uint32, c_void_p, c_wchar_p
+
+    class IMMDevice(IUnknown):
+        _iid_ = GUID("{D666063F-1587-4E43-81F1-B948E807363F}")
+        _methods_ = [
+            COMMETHOD([], ctypes.HRESULT, "Activate", (["in"], POINTER(GUID), "iid"), (["in"], c_uint32, "clsctx"), (["in"], c_void_p, "p"), (["out"], POINTER(c_void_p), "o")),
+            COMMETHOD([], ctypes.HRESULT, "OpenPropertyStore", (["in"], c_uint32, "s"), (["out"], POINTER(c_void_p), "p")),
+            COMMETHOD([], ctypes.HRESULT, "GetId", (["out"], POINTER(c_wchar_p), "id")),
+        ]
+
+    class IMMDeviceEnumerator(IUnknown):
+        _iid_ = GUID("{A95664D2-9614-4F35-A746-DE8DB63617E6}")
+        _methods_ = [
+            COMMETHOD([], ctypes.HRESULT, "EnumAudioEndpoints", (["in"], c_int, "f"), (["in"], c_uint32, "m"), (["out"], POINTER(c_void_p), "d")),
+            COMMETHOD([], ctypes.HRESULT, "GetDefaultAudioEndpoint", (["in"], c_int, "f"), (["in"], c_int, "r"), (["out"], POINTER(POINTER(IMMDevice)), "d")),
+        ]
+
+    comtypes.CoInitialize()
+    enum = comtypes.CoCreateInstance(
+        GUID("{BCDE0395-E52F-467C-8E3D-C4579291692E}"), IMMDeviceEnumerator, CLSCTX_ALL
+    )
+    return enum.GetDefaultAudioEndpoint(0, 0)
+
+
+def get_default_audio_output_id() -> Optional[str]:
+    """Return the current Windows default audio playback endpoint ID (< 0.5 ms), or None."""
+    try:
+        dev = _wasapi_default_device()
+        return dev.GetId() if dev else None
+    except Exception:
+        return None
+
+
+def ensure_process_audio_unmuted() -> Tuple[bool, bool]:
+    """Ensure ONLY this process's Windows Volume Mixer session is unmuted (never touches system
+    master mute or other apps). Returns ``(unmuted_self, master_is_muted)``."""
+    try:
+        from comtypes import CLSCTX_ALL, COMMETHOD, GUID, IUnknown
+        from ctypes import POINTER, byref, c_float, c_int, c_uint, c_uint32, c_void_p, c_wchar_p
+
+        class IAudioEndpointVolume(IUnknown):
+            _iid_ = GUID("{5CDF2C82-841E-4546-9722-0CF74078229A}")
+            _methods_ = [
+                COMMETHOD([], ctypes.HRESULT, "RegisterControlChangeNotify", (["in"], c_void_p, "n")),
+                COMMETHOD([], ctypes.HRESULT, "UnregisterControlChangeNotify", (["in"], c_void_p, "n")),
+                COMMETHOD([], ctypes.HRESULT, "GetChannelCount", (["out"], POINTER(c_uint), "c")),
+                COMMETHOD([], ctypes.HRESULT, "SetMasterVolumeLevel", (["in"], c_float, "f"), (["in"], c_void_p, "g")),
+                COMMETHOD([], ctypes.HRESULT, "SetMasterVolumeLevelScalar", (["in"], c_float, "f"), (["in"], c_void_p, "g")),
+                COMMETHOD([], ctypes.HRESULT, "GetMasterVolumeLevel", (["out"], POINTER(c_float), "f")),
+                COMMETHOD([], ctypes.HRESULT, "GetMasterVolumeLevelScalar", (["out"], POINTER(c_float), "f")),
+                COMMETHOD([], ctypes.HRESULT, "SetChannelVolumeLevel", (["in"], c_uint, "n"), (["in"], c_float, "f"), (["in"], c_void_p, "g")),
+                COMMETHOD([], ctypes.HRESULT, "SetChannelVolumeLevelScalar", (["in"], c_uint, "n"), (["in"], c_float, "f"), (["in"], c_void_p, "g")),
+                COMMETHOD([], ctypes.HRESULT, "GetChannelVolumeLevel", (["in"], c_uint, "n"), (["out"], POINTER(c_float), "f")),
+                COMMETHOD([], ctypes.HRESULT, "GetChannelVolumeLevelScalar", (["in"], c_uint, "n"), (["out"], POINTER(c_float), "f")),
+                COMMETHOD([], ctypes.HRESULT, "SetMute", (["in"], c_int, "m"), (["in"], c_void_p, "g")),
+                COMMETHOD([], ctypes.HRESULT, "GetMute", (["out"], POINTER(c_int), "m")),
+            ]
+
+        class ISimpleAudioVolume(IUnknown):
+            _iid_ = GUID("{87CE5498-68D6-44E5-9215-6DA47EF883D8}")
+            _methods_ = [
+                COMMETHOD([], ctypes.HRESULT, "SetMasterVolume", (["in"], c_float, "f"), (["in"], c_void_p, "c")),
+                COMMETHOD([], ctypes.HRESULT, "GetMasterVolume", (["out"], POINTER(c_float), "f")),
+                COMMETHOD([], ctypes.HRESULT, "SetMute", (["in"], c_int, "m"), (["in"], c_void_p, "c")),
+                COMMETHOD([], ctypes.HRESULT, "GetMute", (["out"], POINTER(c_int), "m")),
+            ]
+
+        class IAudioSessionControl(IUnknown):
+            _iid_ = GUID("{F4B1A599-7266-4319-A8CA-E70ACB11E8CD}")
+            _methods_ = [
+                COMMETHOD([], ctypes.HRESULT, "GetState", (["out"], POINTER(c_int), "s")),
+                COMMETHOD([], ctypes.HRESULT, "GetDisplayName", (["out"], POINTER(c_wchar_p), "n")),
+                COMMETHOD([], ctypes.HRESULT, "SetDisplayName", (["in"], c_wchar_p, "v"), (["in"], c_void_p, "g")),
+                COMMETHOD([], ctypes.HRESULT, "GetIconPath", (["out"], POINTER(c_wchar_p), "p")),
+                COMMETHOD([], ctypes.HRESULT, "SetIconPath", (["in"], c_wchar_p, "v"), (["in"], c_void_p, "g")),
+                COMMETHOD([], ctypes.HRESULT, "GetGroupingParam", (["out"], c_void_p, "p")),
+                COMMETHOD([], ctypes.HRESULT, "SetGroupingParam", (["in"], c_void_p, "p"), (["in"], c_void_p, "g")),
+                COMMETHOD([], ctypes.HRESULT, "RegisterAudioSessionNotification", (["in"], c_void_p, "n")),
+                COMMETHOD([], ctypes.HRESULT, "UnregisterAudioSessionNotification", (["in"], c_void_p, "n")),
+            ]
+
+        class IAudioSessionControl2(IAudioSessionControl):
+            _iid_ = GUID("{BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D}")
+            _methods_ = [
+                COMMETHOD([], ctypes.HRESULT, "GetSessionIdentifier", (["out"], POINTER(c_wchar_p), "p")),
+                COMMETHOD([], ctypes.HRESULT, "GetSessionInstanceIdentifier", (["out"], POINTER(c_wchar_p), "p")),
+                COMMETHOD([], ctypes.HRESULT, "GetProcessId", (["out"], POINTER(c_uint32), "p")),
+                COMMETHOD([], ctypes.HRESULT, "IsSystemSoundsSession"),
+                COMMETHOD([], ctypes.HRESULT, "SetDuckingPreference", (["in"], c_int, "b")),
+            ]
+
+        class IAudioSessionEnumerator(IUnknown):
+            _iid_ = GUID("{E2F5BB11-0570-40CA-ACDD-3AA01277DEE8}")
+            _methods_ = [
+                COMMETHOD([], ctypes.HRESULT, "GetCount", (["out"], POINTER(c_int), "c")),
+                COMMETHOD([], ctypes.HRESULT, "GetSession", (["in"], c_int, "i"), (["out"], POINTER(POINTER(IAudioSessionControl)), "s")),
+            ]
+
+        class IAudioSessionManager2(IUnknown):
+            _iid_ = GUID("{77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F}")
+            _methods_ = [
+                COMMETHOD([], ctypes.HRESULT, "GetAudioSessionControl", (["in"], c_void_p, "g"), (["in"], c_uint32, "f"), (["out"], POINTER(c_void_p), "s")),
+                COMMETHOD([], ctypes.HRESULT, "GetSimpleAudioVolume", (["in"], c_void_p, "g"), (["in"], c_uint32, "f"), (["out"], POINTER(c_void_p), "v")),
+                COMMETHOD([], ctypes.HRESULT, "GetSessionEnumerator", (["out"], POINTER(POINTER(IAudioSessionEnumerator)), "e")),
+            ]
+
+        dev = _wasapi_default_device()
+        if not dev:
+            return False, False
+        master_muted = False
+        try:
+            vol_ptr = dev.Activate(byref(IAudioEndpointVolume._iid_), CLSCTX_ALL, None)
+            ep_vol = ctypes.cast(vol_ptr, POINTER(IAudioEndpointVolume))
+            master_muted = bool(ep_vol.GetMute())
+        except Exception:
+            pass
+        unmuted_self = False
+        my_pid = os.getpid()
+        try:
+            mgr_ptr = dev.Activate(byref(IAudioSessionManager2._iid_), CLSCTX_ALL, None)
+            mgr = ctypes.cast(mgr_ptr, POINTER(IAudioSessionManager2))
+            se = mgr.GetSessionEnumerator()
+            for i in range(se.GetCount()):
+                sc = se.GetSession(i)
+                sc2 = sc.QueryInterface(IAudioSessionControl2)
+                if sc2.GetProcessId() == my_pid:
+                    sv = sc.QueryInterface(ISimpleAudioVolume)
+                    if bool(sv.GetMute()):
+                        sv.SetMute(0, None)
+                        unmuted_self = True
+                    if float(sv.GetMasterVolume()) < 0.05:
+                        sv.SetMasterVolume(1.0, None)
+                        unmuted_self = True
+        except Exception:
+            pass
+        return unmuted_self, master_muted
+    except Exception:
+        return False, False
 
 # --- Clip pipeline tuning ---
 # How many chunks ahead of the playing one are synthesized.
@@ -211,6 +355,8 @@ class SpeechEngine:
         mci_send: Optional[Callable[..., int]] = None,
         chunk_ramp: Tuple[int, ...] = DEFAULT_CHUNK_RAMP,
         voices: Optional[LocalVoices] = None,
+        default_audio_device_fn: Optional[Callable[[], Optional[str]]] = None,
+        unmute_session_fn: Optional[Callable[[], Tuple[bool, bool]]] = None,
     ):
         pythoncom.CoInitialize()
         self._voice = win32com.client.Dispatch("SAPI.SpVoice")
@@ -222,6 +368,11 @@ class SpeechEngine:
         self._last_word_index: int = 0
         self._current_text: str = ""
         self._rate_cache: int = self._voice.Rate
+        self._volume_cache: int = self._voice.Volume
+        self._voice_name_cache: Optional[str] = None
+        self._default_audio_device_fn = default_audio_device_fn or get_default_audio_output_id
+        self._unmute_session_fn = unmute_session_fn or ensure_process_audio_unmuted
+        self._audio_device_id: Optional[str] = self._default_audio_device_fn()
         self.cue = processing_cue or ProcessingCue()
         self.chunk_ramp = chunk_ramp
         self.voices = voices if voices is not None else (LocalVoices() if synthesizer is None else None)
@@ -310,17 +461,86 @@ class SpeechEngine:
     def has_hebrew_voice(self) -> bool:
         return True if self.voices is None else self.voices.has_hebrew_voice()
 
+    def _rebind_sapi_voice_locked(self) -> None:
+        """Recreate SAPI.SpVoice so it binds cleanly to the current Windows default playback
+        device (fixing silent speech after AirPods/Bluetooth switches or Windows sleep/wake)."""
+        pythoncom.CoInitialize()
+        new_voice = win32com.client.Dispatch("SAPI.SpVoice")
+        new_voice.Rate = self._rate_cache
+        new_voice.Volume = self._volume_cache
+        if self._voice_name_cache:
+            try:
+                voices = new_voice.GetVoices()
+                for i in range(voices.Count):
+                    tok = voices.Item(i)
+                    if self._voice_name_cache.lower() in tok.GetDescription().lower():
+                        new_voice.Voice = tok
+                        break
+            except Exception:
+                pass
+        self._voice = new_voice
+
+    def refresh_audio_output(self, force: bool = False) -> bool:
+        """Detect Windows default playback device changes (e.g. AirPods Pro connect/disconnect,
+        monitor/speakers switch) or sleep/wake and rebind SAPI5 to the active device, while also
+        unmuting our own app's Volume Mixer session if Windows muted it."""
+        cur_id = None
+        try:
+            cur_id = self._default_audio_device_fn()
+        except Exception:
+            cur_id = None
+        device_changed = bool(cur_id and self._audio_device_id and cur_id.lower() != self._audio_device_id.lower())
+        rebound = False
+        if force or device_changed:
+            with self._lock:
+                try:
+                    self._rebind_sapi_voice_locked()
+                    self._audio_device_id = cur_id or self._audio_device_id
+                    desc = ""
+                    try:
+                        ao = self._voice.AudioOutput
+                        desc = ao.GetDescription() if ao else ""
+                    except Exception:
+                        pass
+                    reason = "system resume/recovery" if force and not device_changed else "default device changed"
+                    logging.info(f"Refreshed SAPI5 audio output ({reason}) -> {desc or cur_id or 'default'}.")
+                    rebound = True
+                except Exception as e:
+                    logging.warning(f"SAPI5 audio output refresh failed: {e!r}")
+        elif cur_id and not self._audio_device_id:
+            self._audio_device_id = cur_id
+        try:
+            unmuted_self, master_muted = self._unmute_session_fn()
+            if unmuted_self:
+                logging.warning("ReadAloudTTS app audio session was muted in Windows Volume Mixer; unmuted automatically.")
+            if master_muted:
+                logging.warning("Windows master audio output is currently muted.")
+        except Exception:
+            pass
+        return rebound
+
+    def _sapi_speak_locked(self, text: str, flags: int) -> None:
+        """Speak via SAPI5 under ``self._lock``, automatically rebinding once if the cached COM
+        audio output stream went stale."""
+        pythoncom.CoInitialize()
+        try:
+            self._voice.Speak(text, flags)
+        except Exception as e:
+            logging.warning(f"SAPI5 Speak failed ({e!r}); rebinding audio output and retrying once.")
+            self._rebind_sapi_voice_locked()
+            self._voice.Speak(text, flags)
+
     def say_notice(self, text: str) -> None:
         """Speak a short spoken notice (English via SAPI5, Hebrew via the local Hebrew voice),
         interrupting any current speech."""
         logging.info(f"Spoken notice: {text}")
         self.stop()
+        self.refresh_audio_output()
         if self.uses_clip_pipeline(text) and self.has_hebrew_voice():
             self._start_clips(text.strip(), base_word_index=0, async_mode=True, play_cue=False)
             return
         with self._lock:
-            pythoncom.CoInitialize()
-            self._voice.Speak(text, SVS_PURGE_BEFORE_SPEAK | SVS_FLAGS_ASYNC)
+            self._sapi_speak_locked(text, SVS_PURGE_BEFORE_SPEAK | SVS_FLAGS_ASYNC)
 
     # ------------------------------------------------------------------ SAPI properties
     def get_voices(self) -> List[str]:
@@ -337,6 +557,7 @@ class SpeechEngine:
                 voice_token = voices.Item(i)
                 if name.lower() in voice_token.GetDescription().lower():
                     self._voice.Voice = voice_token
+                    self._voice_name_cache = name
                     if self.voices is not None:
                         self.voices.english_voice_name = name
                     return True
@@ -360,6 +581,7 @@ class SpeechEngine:
         clamped = max(0, min(100, volume))
         with self._lock:
             self._voice.Volume = clamped
+        self._volume_cache = clamped
 
     def get_volume(self) -> int:
         """Return current volume setting (0 to 100)."""
@@ -522,6 +744,7 @@ class SpeechEngine:
             return True
 
         # Pure English (direct SAPI5)
+        self.refresh_audio_output()
         self._sapi_base_char_offset = char_offset
         slice_text = doc.raw_text[char_offset:]
         with self._lock:
@@ -530,7 +753,7 @@ class SpeechEngine:
                 self._voice.Resume()
             except Exception:
                 pass
-            self._voice.Speak(slice_text, SVS_PURGE_BEFORE_SPEAK | SVS_FLAGS_ASYNC)
+            self._sapi_speak_locked(slice_text, SVS_PURGE_BEFORE_SPEAK | SVS_FLAGS_ASYNC)
         self._is_paused = False
         return True
 
@@ -937,8 +1160,9 @@ class SpeechEngine:
         if not text or not text.strip():
             return False
 
-        # First stop any currently playing audio
+        # First stop any currently playing audio and ensure audio output points to the active device
         self.stop()
+        self.refresh_audio_output()
 
         clean_text = text.strip()
         if clean_text != self._current_text:
@@ -957,8 +1181,7 @@ class SpeechEngine:
             flags |= SVS_FLAGS_ASYNC
 
         with self._lock:
-            pythoncom.CoInitialize()
-            self._voice.Speak(clean_text, flags)
+            self._sapi_speak_locked(clean_text, flags)
             return True
 
     def stop(self) -> None:
@@ -980,7 +1203,10 @@ class SpeechEngine:
                 self._voice.Resume()
             except Exception:
                 pass
-            self._voice.Speak("", SVS_PURGE_BEFORE_SPEAK | SVS_FLAGS_ASYNC)
+            try:
+                self._voice.Speak("", SVS_PURGE_BEFORE_SPEAK | SVS_FLAGS_ASYNC)
+            except Exception as e:
+                logging.debug(f"SAPI5 stop purge failed ({e!r}); will rebind on next speak.")
 
     def wait_until_done(self, timeout: float = 30.0) -> bool:
         """Block until the current clip player thread finishes (used by tests/benchmarks)."""

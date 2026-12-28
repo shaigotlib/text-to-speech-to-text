@@ -155,5 +155,44 @@ class TestSpeechEngine(unittest.TestCase):
         self.assertFalse(self.engine.is_hebrew("1234567890"))
         self.assertFalse(self.engine.is_hebrew(""))
 
+    def test_refresh_audio_output_rebinds_on_device_switch_and_preserves_settings(self):
+        from unittest import mock
+
+        device_id = ["{0.0.0.00000000}.{airpods-pro}"]
+        unmute_calls = []
+        eng = SpeechEngine(
+            default_audio_device_fn=lambda: device_id[0],
+            unmute_session_fn=lambda: unmute_calls.append(True) or (False, False),
+        )
+        eng.set_rate(3)
+        eng.set_volume(85)
+        original_voice = eng._voice
+
+        # Same device -> no unnecessary rebind
+        self.assertFalse(eng.refresh_audio_output())
+        self.assertIs(eng._voice, original_voice)
+
+        # Device switches (e.g. AirPods Pro -> Realtek Speakers) -> rebinds SAPI5 & keeps rate/volume!
+        device_id[0] = "{0.0.0.00000000}.{realtek-speakers}"
+        self.assertTrue(eng.refresh_audio_output())
+        self.assertIsNot(eng._voice, original_voice)
+        self.assertEqual(eng.get_rate(), 3)
+        self.assertEqual(eng.get_volume(), 85)
+        self.assertGreaterEqual(len(unmute_calls), 2)
+
+        # Forced refresh (e.g. laptop wake from sleep) rebinds even if device ID matches
+        voice_after_switch = eng._voice
+        self.assertTrue(eng.refresh_audio_output(force=True))
+        self.assertIsNot(eng._voice, voice_after_switch)
+
+        # Stale COM error during Speak() triggers automatic rebind and retry once
+        failing_voice = mock.MagicMock()
+        failing_voice.Speak.side_effect = RuntimeError("stale audio endpoint")
+        eng._voice = failing_voice
+        with eng._lock:
+            eng._sapi_speak_locked("Recovered audio", 3)
+        self.assertIsNot(eng._voice, failing_voice)
+        eng.stop()
+
 if __name__ == '__main__':
     unittest.main()

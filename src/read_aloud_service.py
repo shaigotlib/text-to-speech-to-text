@@ -3601,6 +3601,12 @@ class ReadAloudService:
                 self._clipboard_watcher.start()
             except Exception as e:
                 logging.error(f"Clipboard watcher could not start: {e!r}")
+        # Refresh SAPI5 audio output automatically on laptop wake/unlock so Bluetooth/speaker
+        # switches during sleep never leave speech bound to a dead audio endpoint.
+        set_resume = getattr(self.hotkey_mgr, "set_on_system_resume", None)
+        refresh_audio = getattr(self.engine, "refresh_audio_output", None)
+        if callable(set_resume) and callable(refresh_audio):
+            set_resume(lambda: refresh_audio(force=True))
         # Load the local Hebrew voice in the background so the first read starts quickly.
         warm_up = getattr(self.engine, "warm_up_async", None)
         if callable(warm_up):
