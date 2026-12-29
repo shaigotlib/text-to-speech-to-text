@@ -710,6 +710,8 @@ class EditFocusContext:
     rect: Rect = (0, 0, 0, 0)
     index: int = 0
     total: int = 0
+    prev_char: Optional[str] = None
+    process_name: str = ""
 
 
 def _point_in_rect(pt: Tuple[int, int], r: Rect, pad: int = 12) -> bool:
@@ -2344,6 +2346,8 @@ class WindowInspector:
                             control_name="Terminal prompt",
                             current_value="",
                             rect=w_rect,
+                            prev_char=None,
+                            process_name=proc or "",
                         )
                     try:
                         fc_type = getattr(first_cur, "CurrentControlType", 0) if first_cur else 0
@@ -2355,12 +2359,31 @@ class WindowInspector:
                         pass
                     return EditFocusContext(hwnd=hwnd, is_editable=False)
                 sel_text = ""
+                prev_char: Optional[str] = None
                 try:
                     tp = self.backend._text_pattern(editable_el, UIA)
                     if tp is not None:
                         sels = tp.GetSelection()
                         if sels and int(getattr(sels, "Length", 0) or 0) > 0:
-                            sel_text = (sels.GetElement(0).GetText(4000) or "").strip()
+                            sel_rng = sels.GetElement(0)
+                            sel_text = (sel_rng.GetText(4000) or "").strip()
+                            if not sel_text and hasattr(sel_rng, "Clone") and hasattr(sel_rng, "MoveEndpointByUnit"):
+                                try:
+                                    probe = sel_rng.Clone()
+                                    # TextPatternRangeEndpoint_Start=0, TextUnit_Character=0
+                                    moved = probe.MoveEndpointByUnit(0, 0, -1)
+                                    if moved == 0:
+                                        prev_char = ""
+                                    else:
+                                        ch = probe.GetText(2) or ""
+                                        if ch.endswith("\r\n"):
+                                            prev_char = "\n"
+                                        elif ch:
+                                            prev_char = ch[-1]
+                                        else:
+                                            prev_char = ""
+                                except Exception:
+                                    prev_char = None
                 except Exception:
                     sel_text = ""
                 purpose, cur_val = self._describe_editable_purpose(editable_el, walker, UIA)
@@ -2376,6 +2399,8 @@ class WindowInspector:
                     control_name=purpose,
                     current_value=cur_val,
                     rect=r,
+                    prev_char=prev_char,
+                    process_name=proc or "",
                 )
             except Exception as e:
                 logging.debug(f"focused_edit_context failed: {e!r}")

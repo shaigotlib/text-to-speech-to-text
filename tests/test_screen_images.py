@@ -938,5 +938,115 @@ class TestScreenPathNoNetwork(unittest.TestCase):
         self.assertEqual(blocker.loopback, [])
 
 
+class TestUnselectableCardBoxReading(unittest.TestCase):
+    """Tests for reading multi-line unselectable card/preview boxes (e.g. Antigravity's
+    'Implementation Plan' box) via Ctrl+Alt+R / Ctrl+Alt+T without reading toolbars or
+    whole scrollable chat feeds."""
+
+    def _make_node(self, ctype, name="", rect=(0, 0, 100, 30), parent=None, children=None, patterns=None):
+        node = mock.MagicMock()
+        node.CurrentControlType = ctype
+        node.CurrentName = name
+        node.CurrentIsOffscreen = False
+        r = mock.MagicMock()
+        r.left, r.top, r.right, r.bottom = rect
+        node.CurrentBoundingRectangle = r
+        node._parent = parent
+        node._children = list(children or [])
+        for c in node._children:
+            c._parent = node
+        pats = dict(patterns or {})
+        node.GetCurrentPattern.side_effect = lambda pid: pats.get(pid)
+        return node
+
+    def _walker(self):
+        w = mock.MagicMock()
+        w.GetParentElement.side_effect = lambda el: getattr(el, "_parent", None)
+        w.GetFirstChildElement.side_effect = lambda el: el._children[0] if getattr(el, "_children", None) else None
+
+        def next_sib(el):
+            p = getattr(el, "_parent", None)
+            if not p:
+                return None
+            ch = getattr(p, "_children", [])
+            for i, c in enumerate(ch):
+                if c is el and i + 1 < len(ch):
+                    return ch[i + 1]
+            return None
+
+        w.GetNextSiblingElement.side_effect = next_sib
+        return w
+
+    def test_reads_full_antigravity_implementation_plan_box_and_skips_buttons_and_outer_feed(self):
+        from src.screen_images import (
+            UIA_BUTTON,
+            UIA_DOCUMENT,
+            UIA_GROUP,
+            UIA_LIST_ITEM,
+            UIA_SCROLL_PATTERN,
+            UIA_TEXT,
+            UIA_WINDOW,
+        )
+
+        # Outer Antigravity window + scrollable chat feed containing an Implementation Plan card
+        win = self._make_node(UIA_WINDOW, "Antigravity", (0, 0, 1600, 1000))
+        doc = self._make_node(UIA_DOCUMENT, "Chat", (0, 40, 1600, 1000), parent=win)
+        scroll_pat = mock.MagicMock()
+        scroll_pat.CurrentVerticallyScrollable = True
+        feed = self._make_node(
+            UIA_GROUP, "Feed", (100, 50, 1200, 950), parent=doc, patterns={UIA_SCROLL_PATTERN: scroll_pat}
+        )
+        other_msg = self._make_node(UIA_TEXT, "Unrelated earlier message", (120, 80, 700, 110), parent=feed)
+
+        # The "Implementation Plan" card (unselectable box with title, summary, bullets, and buttons!)
+        card = self._make_node(UIA_GROUP, "", (120, 180, 760, 520), parent=feed)
+        title = self._make_node(UIA_TEXT, "Implementation Plan", (140, 195, 420, 225), parent=card)
+        summary = self._make_node(
+            UIA_TEXT, "Smart dictation spacing and new voice commands.", (140, 235, 720, 275), parent=card
+        )
+        li1 = self._make_node(UIA_LIST_ITEM, "", (140, 285, 720, 320), parent=card)
+        li1_txt = self._make_node(UIA_TEXT, "New line and delete commands in English and Hebrew.", (155, 290, 700, 315), parent=li1)
+        li1._children = [li1_txt]
+        btn_open = self._make_node(UIA_BUTTON, "Open", (560, 470, 630, 505), parent=card)
+        btn_proceed = self._make_node(UIA_BUTTON, "Proceed", (640, 470, 740, 505), parent=card)
+        card._children = [title, summary, li1, btn_open, btn_proceed]
+        feed._children = [other_msg, card]
+        doc._children = [feed]
+        win._children = [doc]
+
+        uia = mock.MagicMock()
+        uia.RawViewWalker = self._walker()
+        UIA = mock.MagicMock()
+        backend = UiaBackend(client=uia, module=UIA)
+
+        # 1) Hovering the title text inside the unselectable card reads the WHOLE card (not just title,
+        #    not the outer feed, and skips standalone Open/Proceed buttons!)
+        uia.ElementFromPoint.return_value = title
+        res = backend.unselectable_text_at(200, 205, cursor_is_ibeam=False)
+        self.assertIsNotNone(res)
+        self.assertIn("Implementation Plan", res)
+        self.assertIn("Smart dictation spacing", res)
+        self.assertIn("New line and delete commands", res)
+        self.assertNotIn("Unrelated earlier message", res)
+        self.assertNotIn("Proceed", res)
+
+        # 2) Hovering empty box padding inside the card Group ALSO reads the whole card!
+        uia.ElementFromPoint.return_value = card
+        res_box = backend.unselectable_text_at(130, 350, cursor_is_ibeam=False)
+        self.assertEqual(res_box, res)
+
+        # 3) Hovering directly on the Proceed button still reads just "Proceed"
+        uia.ElementFromPoint.return_value = btn_proceed
+        self.assertEqual(backend.unselectable_text_at(690, 485, cursor_is_ibeam=False), "Proceed")
+
+        # 4) Hovering a toolbar containing ONLY buttons returns None (never reads a whole toolbar row!)
+        toolbar = self._make_node(UIA_GROUP, "", (100, 0, 500, 40), parent=doc)
+        b1 = self._make_node(UIA_BUTTON, "File", (110, 5, 160, 35), parent=toolbar)
+        b2 = self._make_node(UIA_BUTTON, "Edit", (170, 5, 220, 35), parent=toolbar)
+        toolbar._children = [b1, b2]
+        uia.ElementFromPoint.return_value = toolbar
+        self.assertIsNone(backend.unselectable_text_at(250, 20, cursor_is_ibeam=False))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2464,7 +2464,8 @@ class TestVerbalSectionsPlaybackAndDictation(unittest.TestCase):
         svc._listen_thread.join(timeout=3.0)
 
         # Commands "write in hebrew", "write in english", "stop writing" were NEVER typed!
-        self.assertEqual(inserted, ["שלום עולם ", "their ", "scroll down "])
+        # Smart spacing: first write has no leading space; subsequent writes prepend a single space!
+        self.assertEqual(inserted, ["שלום עולם", " their", " scroll down"])
         notices = [c.args[0] for c in engine.say_notice.call_args_list]
         self.assertIn(NOTICE_WRITING_HEBREW["en"], notices)
         self.assertIn(NOTICE_WRITING_ENGLISH["en"], notices)
@@ -2779,8 +2780,8 @@ class TestVerbalSectionsPlaybackAndDictation(unittest.TestCase):
 
         # 'Right?' NEVER scrolled!
         self.assertEqual(scrolled, [])
-        # Dictated all 3 texts cleanly (including Option 1 write-anyway and inline 'start to write')
-        self.assertEqual(inserted, ["hello Claude ", "thair ", "good morning "])
+        # Dictated all 3 texts cleanly with smart pre-caret spacing (no stray trailing spaces!)
+        self.assertEqual(inserted, ["hello Claude", " thair", " good morning"])
         # Low-confidence prompt explicitly mentioned Option 1 write anyway + Option 2 + Option 3
         notices = [c.args[0] for c in engine.say_notice.call_args_list]
         self.assertTrue(any("Option 1: write thair anyway" in n and "Option 2: their" in n for n in notices))
@@ -2791,6 +2792,173 @@ class TestVerbalSectionsPlaybackAndDictation(unittest.TestCase):
         self.assertIn(PROMPT_REPLACE_TRANSLATION["en"], notices)
         self.assertEqual(replaced, ["שלום עולם"])
         self.assertIn(NOTICE_REPLACED["en"], notices)
+
+    def test_smart_spacing_newline_delete_literal_write_and_interactive_help(self):
+        """Comprehensive tests for:
+        1) Smart pre-caret spacing (start of line / after space -> direct; after letter/sign -> prepends ' ').
+        2) 'new line'/'next line'/'שורה חדשה'/'שורה הבאה' (Shift+Enter in Claude/Chrome vs Enter in Notepad).
+        3) 'delete'/'מחק' (sign -> single Backspace, word -> Ctrl+Shift+Left+Backspace).
+        4) Literal 'write <command>' / 'כתוב <פקודה>' inside writing mode writes the command text instead of running it.
+        5) 'help please'/'עזרה בבקשה', Ctrl+Alt+Space pause/resume mid-help, and paused 'help with <topic>'
+           ('help with write', 'help with delete', 'help with scroll', 'help with shortcuts',
+            'help with keyboard shortcuts', 'עזרה עם כתיבה', 'עזרה עם קיצורי מקשים').
+        """
+        from src.read_aloud_service import (
+            match_spoken_delete,
+            match_spoken_help,
+            match_spoken_literal_write,
+            match_spoken_new_line,
+        )
+        from src.text_capturer import format_dictated_text
+        from src.voice_help import answer_help_with, build_full_voice_help
+        from src.window_inspector import EditFocusContext
+
+        # 1) Smart spacing helper unit checks
+        self.assertEqual(format_dictated_text("hello", prev_char=""), "hello")
+        self.assertEqual(format_dictated_text("hello", prev_char="\n"), "hello")
+        self.assertEqual(format_dictated_text("hello", prev_char=" "), "hello")
+        self.assertEqual(format_dictated_text("world", prev_char="o"), " world")
+        self.assertEqual(format_dictated_text("next", prev_char="."), " next")
+        self.assertEqual(format_dictated_text("שלום", prev_char="ם"), " שלום")
+        self.assertEqual(format_dictated_text("first", prev_char=None, last_ended_with_word=False), "first")
+        self.assertEqual(format_dictated_text("second", prev_char=None, last_ended_with_word=True), " second")
+
+        # 2) Bilingual parser checks
+        self.assertTrue(match_spoken_new_line("new line"))
+        self.assertTrue(match_spoken_new_line("next line"))
+        self.assertTrue(match_spoken_new_line("שורה חדשה"))
+        self.assertTrue(match_spoken_new_line("שורה הבאה"))
+        self.assertTrue(match_spoken_new_line("רד שורה"))
+        self.assertTrue(match_spoken_delete("delete"))
+        self.assertTrue(match_spoken_delete("מחק"))
+        self.assertTrue(match_spoken_delete("תמחק"))
+        self.assertEqual(match_spoken_literal_write("write new line"), "new line")
+        self.assertEqual(match_spoken_literal_write("Write delete."), "delete")
+        self.assertEqual(match_spoken_literal_write("write stop write"), "stop write")
+        self.assertEqual(match_spoken_literal_write("כתוב שורה חדשה"), "שורה חדשה")
+        self.assertEqual(match_spoken_literal_write("כתוב מחק"), "מחק")
+        self.assertIsNone(match_spoken_literal_write("write in hebrew"))
+        self.assertIsNone(match_spoken_literal_write("תכתוב באנגלית"))
+        self.assertEqual(match_spoken_help("help please"), ("full", ""))
+        self.assertEqual(match_spoken_help("עזרה בבקשה"), ("full", ""))
+        self.assertEqual(match_spoken_help("help with write"), ("topic", "write"))
+        self.assertEqual(match_spoken_help("help with delete"), ("topic", "delete"))
+        self.assertEqual(match_spoken_help("help with scroll"), ("topic", "scroll"))
+        self.assertEqual(match_spoken_help("help with shortcuts"), ("topic", "shortcuts"))
+        self.assertEqual(match_spoken_help("help with keyboard shortcuts"), ("topic", "keyboard shortcuts"))
+        self.assertEqual(match_spoken_help("עזרה עם כתיבה"), ("topic", "כתיבה"))
+        self.assertEqual(match_spoken_help("עזרה עם קיצורי מקשים"), ("topic", "קיצורי מקשים"))
+
+        # Help catalog checks (English & Hebrew)
+        self.assertIn("new line", build_full_voice_help("en").lower())
+        self.assertIn("שורה חדשה", build_full_voice_help("he"))
+        self.assertIn("Control Alt R", answer_help_with("keyboard shortcuts", "en"))
+        self.assertIn("קונטרול אלט", answer_help_with("קיצורי מקשים", "he"))
+        self.assertIn("write new line", answer_help_with("write", "en").lower())
+        self.assertIn("delete", answer_help_with("delete", "en").lower())
+        self.assertIn("scroll down", answer_help_with("scroll", "en").lower())
+
+        # 3) End-to-end Ctrl+Alt+L session testing spacing, new line (Notepad vs Claude), delete,
+        #    literal "write <command>", "help please", Ctrl+Alt+Space pause/resume, and "help with ..."!
+        snap = self._rich_snapshot()
+        inserted = []
+        newlines = []
+        deletes = []
+        capturer = mock.MagicMock()
+        capturer.insert_text.side_effect = lambda t: inserted.append(t) or True
+        capturer.send_new_line.side_effect = lambda use_shift_enter=False: newlines.append(use_shift_enter) or True
+        capturer.delete_last_word_or_sign.side_effect = lambda prev_char=None: deletes.append(prev_char) or True
+
+        edit_ctx_box = [
+            EditFocusContext(hwnd=1100, is_editable=True, prev_char="a", process_name="Notepad.exe")
+        ]
+        inspector = mock.MagicMock()
+        inspector.inspect_focused.return_value = snap
+        inspector.focused_edit_context.side_effect = lambda: edit_ctx_box[0]
+
+        spoken = []
+        paused_flag = [False]
+        speaking_flag = [False]
+        engine = mock.MagicMock()
+        engine.is_speaking.side_effect = lambda: speaking_flag[0]
+        engine.is_paused.side_effect = lambda: paused_flag[0]
+        engine.pause.side_effect = lambda: paused_flag.__setitem__(0, True) or True
+        engine.resume.side_effect = lambda: paused_flag.__setitem__(0, False) or True
+        engine.has_hebrew_voice.return_value = True
+        engine.is_hebrew.return_value = False
+
+        def fake_speak(txt, **kw):
+            spoken.append(txt)
+            speaking_flag[0] = True
+            paused_flag[0] = False
+
+        engine.speak.side_effect = fake_speak
+
+        svc_ref = [None]
+        step = [0]
+        script = [
+            # Writing mode with prev_char='a' -> prepends space!
+            ("write", "en", EditFocusContext(hwnd=1100, is_editable=True, prev_char="a", process_name="Notepad.exe")),
+            ("world", "en", EditFocusContext(hwnd=1100, is_editable=True, prev_char="a", process_name="Notepad.exe")),
+            # Literal "write new line" & "write delete" while in writing mode -> written, NOT executed!
+            ("write new line", "en", EditFocusContext(hwnd=1100, is_editable=True, prev_char=" ", process_name="Notepad.exe")),
+            ("write delete", "en", EditFocusContext(hwnd=1100, is_editable=True, prev_char="e", process_name="Notepad.exe")),
+            # Real "new line" in Notepad -> Enter (use_shift_enter=False), next write at start of line has NO leading space!
+            ("new line", "en", EditFocusContext(hwnd=1100, is_editable=True, prev_char="e", process_name="Notepad.exe")),
+            ("fresh", "en", EditFocusContext(hwnd=1100, is_editable=True, prev_char="\n", process_name="Notepad.exe")),
+            # Real "שורה הבאה" in Claude Chrome prompt -> Shift+Enter (use_shift_enter=True)!
+            ("שורה הבאה", "he", EditFocusContext(hwnd=1100, is_editable=True, prev_char="h", process_name="chrome.exe")),
+            # Delete punctuation sign '.' vs word 'd'
+            ("delete", "en", EditFocusContext(hwnd=1100, is_editable=True, prev_char=".", process_name="Notepad.exe")),
+            ("מחק", "he", EditFocusContext(hwnd=1100, is_editable=True, prev_char="d", process_name="Notepad.exe")),
+            ("stop write", "en", EditFocusContext(hwnd=1100, is_editable=True, prev_char=" ", process_name="Notepad.exe")),
+            # Full help -> then simulate Ctrl+Alt+Space pause + resume + pause + "help with shortcuts"!
+            ("help please", "en", EditFocusContext(hwnd=1100, is_editable=False)),
+            ("help with keyboard shortcuts", "en", EditFocusContext(hwnd=1100, is_editable=False)),
+            ("עזרה עם כתיבה", "he", EditFocusContext(hwnd=1100, is_editable=False)),
+        ]
+
+        listener = mock.MagicMock()
+        listener.is_available.return_value = True
+
+        def fake_listen_once(stop_ev, **kw):
+            idx = step[0]
+            step[0] += 1
+            if idx == 11:
+                # Mid-help: user presses Ctrl+Alt+Space to pause, presses again to resume, then pauses to ask!
+                svc_ref[0].on_pause_pressed()
+                self.assertTrue(paused_flag[0])
+                svc_ref[0].on_pause_pressed()
+                self.assertFalse(paused_flag[0])
+                svc_ref[0].on_pause_pressed()
+                self.assertTrue(paused_flag[0])
+            if idx < len(script):
+                txt, lng, ctx = script[idx]
+                edit_ctx_box[0] = ctx
+                return ListenResult("speech", text=txt, language=lng)
+            return ListenResult("stopped")
+
+        listener.listen_once.side_effect = fake_listen_once
+        svc = ReadAloudService(
+            engine=engine, capturer=capturer, hotkey_mgr=mock.MagicMock(),
+            feedback_beeps=False, keyboard_language_fn=lambda: "en",
+            window_inspector=inspector, window_assistant=WindowAssistant(local_model_getter=lambda: None),
+            voice_listener=listener,
+        )
+        svc_ref[0] = svc
+        svc.on_voice_listen_pressed()
+        svc._listen_thread.join(timeout=3.0)
+
+        # Verify smart spacing + literal write + zero accidental execution!
+        self.assertEqual(inserted, [" world", "new line", " delete", "fresh"])
+        # Notepad got Enter (False), Chrome/Claude got Shift+Enter (True)
+        self.assertEqual(newlines, [False, True])
+        # Delete received prev_char='.' then prev_char='d'
+        self.assertEqual(deletes, [".", "d"])
+        # Full help + focused shortcuts help + Hebrew write help were all spoken!
+        self.assertTrue(any("Voice commands help" in s for s in spoken))
+        self.assertTrue(any("Keyboard shortcuts:" in s and "Control Alt R" in s for s in spoken))
+        self.assertTrue(any("כתיבה והכתבה:" in s for s in spoken))
 
     def test_ctrl_alt_t_editable_asks_to_replace_while_readonly_only_reads(self):
         from src.read_aloud_service import NOTICE_KEPT_ORIGINAL, NOTICE_REPLACED, PROMPT_REPLACE_TRANSLATION

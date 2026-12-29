@@ -290,6 +290,20 @@ def read_uia_terminal_selection(hwnd: int) -> str:
     return ""
 
 
+def format_dictated_text(text: str, prev_char: Optional[str], last_ended_with_word: bool = False) -> str:
+    """Format dictated text so it starts immediately at the beginning of a line or after a space,
+    and automatically prepends a single space when the character immediately before the caret is
+    a letter, digit, or punctuation sign (never adding stray trailing spaces)."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return ""
+    if prev_char is not None:
+        if prev_char == "" or prev_char in ("\n", "\r", " ", "\t", "\u00a0"):
+            return cleaned
+        return " " + cleaned
+    return (" " + cleaned) if last_ended_with_word else cleaned
+
+
 class TextCapturer:
     """Safely captures highlighted text across standard GUI apps and terminal windows
     while preserving and restoring the user's prior clipboard content.
@@ -760,6 +774,65 @@ class TextCapturer:
     def replace_selected_text(self, text: str) -> bool:
         """Replace currently selected text in an editable control with ``text``."""
         return self.insert_text(text)
+
+    def send_new_line(self, use_shift_enter: bool = False) -> bool:
+        """Move the caret to a new line in the focused editable control. Uses ``Shift + Enter``
+        in chat prompt boxes (e.g. Claude, ChatGPT, Teams, Slack) so the prompt is not submitted,
+        and plain ``Enter`` in standard editors (Notepad, Word, VS Code, etc.)."""
+        KEYEVENTF_KEYUP = 0x0002
+        VK_SHIFT, VK_RETURN = 0x10, 0x0D
+        try:
+            self.release_hotkey_keys()
+            time.sleep(0.02)
+            if use_shift_enter:
+                self._user32.keybd_event(VK_SHIFT, 0, 0, 0)
+            self._user32.keybd_event(VK_RETURN, 0, 0, 0)
+            time.sleep(0.02)
+            self._user32.keybd_event(VK_RETURN, 0, KEYEVENTF_KEYUP, 0)
+            if use_shift_enter:
+                self._user32.keybd_event(VK_SHIFT, 0, KEYEVENTF_KEYUP, 0)
+            return True
+        except Exception as e:
+            logging.error(f"send_new_line failed: {e!r}")
+            return False
+
+    def delete_last_word_or_sign(self, prev_char: Optional[str] = None) -> bool:
+        """Delete the last punctuation sign (single ``Backspace``) or the last word
+        (``Ctrl + Shift + Left`` followed by ``Backspace``, safe across all Windows editors
+        without inserting 0x7F control glyphs)."""
+        KEYEVENTF_KEYUP = 0x0002
+        KEYEVENTF_EXTENDEDKEY = 0x0001
+        VK_BACK, VK_SHIFT, VK_CONTROL, VK_LEFT = 0x08, 0x10, 0x11, 0x25
+        try:
+            self.release_hotkey_keys()
+            time.sleep(0.02)
+            is_sign = bool(
+                isinstance(prev_char, str)
+                and len(prev_char) == 1
+                and not prev_char.isalnum()
+                and not prev_char.isspace()
+            )
+            if is_sign:
+                self._user32.keybd_event(VK_BACK, 0, 0, 0)
+                time.sleep(0.02)
+                self._user32.keybd_event(VK_BACK, 0, KEYEVENTF_KEYUP, 0)
+                return True
+            # Select last word via Ctrl+Shift+Left, then delete via Backspace
+            self._user32.keybd_event(VK_CONTROL, 0, 0, 0)
+            self._user32.keybd_event(VK_SHIFT, 0, 0, 0)
+            self._user32.keybd_event(VK_LEFT, 0, KEYEVENTF_EXTENDEDKEY, 0)
+            time.sleep(0.02)
+            self._user32.keybd_event(VK_LEFT, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0)
+            self._user32.keybd_event(VK_SHIFT, 0, KEYEVENTF_KEYUP, 0)
+            self._user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
+            time.sleep(0.02)
+            self._user32.keybd_event(VK_BACK, 0, 0, 0)
+            time.sleep(0.02)
+            self._user32.keybd_event(VK_BACK, 0, KEYEVENTF_KEYUP, 0)
+            return True
+        except Exception as e:
+            logging.error(f"delete_last_word_or_sign failed: {e!r}")
+            return False
 
     def get_selected_text(self, timeout_ms: int = 400) -> str:
         """Capture highlighted text across the active application window:

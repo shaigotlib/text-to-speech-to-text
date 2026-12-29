@@ -16,7 +16,7 @@ from src.translation import (
     keyboard_language,
     plan_translation,
 )
-from src.text_capturer import CAPTURE_ISSUE_NOTHING_COPIED, TextCapturer
+from src.text_capturer import CAPTURE_ISSUE_NOTHING_COPIED, TextCapturer, format_dictated_text
 from src.text_model import TextDocument
 from src.navigation_debouncer import NavigationDebouncer
 from src.hotkey_manager import (
@@ -350,6 +350,98 @@ def match_spoken_write_mode(text: str, in_editable: bool = False) -> Optional[tu
         inline_txt = m_inline.group(1).strip()
         if inline_txt:
             return ("start_writing", None, inline_txt)
+    return None
+
+
+def match_spoken_literal_write(text: str) -> Optional[str]:
+    """When ALREADY in writing mode, saying 'write <command>' / 'כתוב <פקודה>' / 'תכתוב <פקודה>'
+    writes <command> literally instead of executing it (e.g. 'write new line' -> 'new line',
+    'write delete' -> 'delete'). Language switches ('write in Hebrew/English' / 'תכתוב בעברית/באנגלית')
+    keep switching language unless doubled ('write write in Hebrew')."""
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    wcmd = match_spoken_write_mode(raw, in_editable=False)
+    if wcmd is not None and wcmd[0] == "write_lang":
+        return None
+    m = re.match(r"^(?:write|כתוב|תכתוב)[\s:,\-]+(.+)$", raw, re.I)
+    if not m:
+        return None
+    lit = m.group(1).strip()
+    # Strip trailing period Whisper often adds to short 2-word commands like "Write delete." -> "delete"
+    if lit.endswith(".") and not lit.endswith(".."):
+        lit = lit[:-1].strip()
+    return lit or None
+
+
+def match_spoken_new_line(text: str) -> bool:
+    """True for 'new line' / 'next line' / 'שורה חדשה' / 'שורה הבאה' / 'לשורה הבאה' / 'רד שורה'."""
+    cleaned = _clean_spoken_cmd(text)
+    if not cleaned:
+        return False
+    low = cleaned.lower()
+    return bool(
+        re.match(
+            r"^(?:(?:please|go\s+to|move\s+to)\s+)?(?:a\s+|the\s+)?(?:new\s*line|next\s+line)(?:\s+please)?$|"
+            r"^(?:בבקשה\s+)?(?:(?:עבור\s+ל|עבור\s+)?(?:שורה\s+חדשה|ל?שורה\s+ה?באה)|(?:רד|תרד)\s+שורה)(?:\s+בבקשה)?$",
+            low,
+        )
+    )
+
+
+def match_spoken_delete(text: str) -> bool:
+    """True for 'delete' / 'delete last word' / 'erase' / 'מחק' / 'תמחק' / 'מחיקה'."""
+    cleaned = _clean_spoken_cmd(text)
+    if not cleaned:
+        return False
+    low = cleaned.lower()
+    return bool(
+        re.match(
+            r"^(?:please\s+)?(?:delete|erase)(?:\s+(?:that|it|last\s+word|the\s+last\s+word|word|last))?(?:\s+please)?$|"
+            r"^(?:בבקשה\s+)?(?:מחק|תמחק|למחוק|מחיקה)(?:\s+(?:את\s+)?(?:זה|מילה|המילה\s+האחרונה|מילה\s+אחרונה|אחרון))?(?:\s+בבקשה)?$",
+            low,
+        )
+    )
+
+
+def match_spoken_help(text: str) -> Optional[tuple]:
+    """Match voice help requests (English & Hebrew):
+    - ('full', '') for 'help please' / 'עזרה בבקשה' / 'voice help' / 'list voice commands'
+    - ('topic', '<topic>') for 'help with <topic>' / 'עזרה עם <נושא>' / 'עזרה ב<נושא>'."""
+    cleaned = _clean_spoken_cmd(text)
+    if not cleaned:
+        return None
+    low = cleaned.lower()
+    m_topic_en = re.match(
+        r"^(?:please\s+)?help(?:\s+me)?\s+(?:with|about|on|for)\s+(.+?)(?:\s+please)?$",
+        low,
+    )
+    if m_topic_en:
+        topic = m_topic_en.group(1).strip()
+        if topic:
+            return ("topic", topic)
+    m_topic_he = re.match(
+        r"^(?:בבקשה\s+)?עזרה\s+(?:עם|לגבי|על|בנושא)\s+(.+?)(?:\s+בבקשה)?$",
+        cleaned,
+    )
+    if m_topic_he:
+        topic = m_topic_he.group(1).strip()
+        if topic:
+            return ("topic", topic)
+    m_topic_he_b = re.match(
+        r"^(?:בבקשה\s+)?עזרה\s+ב(.+?)(?:\s+בבקשה)?$",
+        cleaned,
+    )
+    if m_topic_he_b:
+        topic = m_topic_he_b.group(1).strip()
+        if topic and topic != "בקשה":
+            return ("topic", topic)
+    if re.match(
+        r"^(?:please\s+)?(?:help\s+please|please\s+help|voice\s+help|help\s+commands|list\s+(?:all\s+)?(?:voice\s+)?commands)(?:\s+please)?$|"
+        r"^(?:בבקשה\s+)?(?:עזרה\s+בבקשה|בבקשה\s+עזרה|עזרה\s+קולית|רשימת\s+(?:כל\s+)?ה?פקודות)(?:\s+בבקשה)?$",
+        low,
+    ):
+        return ("full", "")
     return None
 
 
@@ -1935,6 +2027,34 @@ class ReadAloudService:
         self._active_section = None
         self._voice_barge_in_active = False
         pending_confirm: Optional[dict] = None
+        last_dictated_ended_with_word = [False]
+        last_dictation_hwnd = [0]
+
+        def _should_use_shift_enter(edit_ctx) -> bool:
+            proc_low = (getattr(edit_ctx, "process_name", "") or "").lower()
+            if is_browser_process(proc_low):
+                return True
+            return any(p in proc_low for p in ("claude", "teams", "slack", "discord", "whatsapp", "antigravity"))
+
+        def _insert_dictated(raw_text: str, edit_ctx=None) -> bool:
+            if not hasattr(self.capturer, "insert_text"):
+                return False
+            raw_prev = getattr(edit_ctx, "prev_char", None) if edit_ctx is not None else None
+            prev_ch = raw_prev if isinstance(raw_prev, str) else None
+            cur_hwnd = int(getattr(edit_ctx, "hwnd", 0) or 0) if edit_ctx is not None else 0
+            if cur_hwnd and last_dictation_hwnd[0] and cur_hwnd != last_dictation_hwnd[0]:
+                last_dictated_ended_with_word[0] = False
+            formatted = format_dictated_text(
+                raw_text, prev_ch, last_ended_with_word=last_dictated_ended_with_word[0]
+            )
+            if not formatted:
+                return False
+            ok = bool(self.capturer.insert_text(formatted))
+            if ok:
+                last_dictated_ended_with_word[0] = bool(formatted and not formatted[-1].isspace())
+                if cur_hwnd:
+                    last_dictation_hwnd[0] = cur_hwnd
+            return ok
 
         def cue_start() -> None:
             fn = getattr(cue, "start", None)
@@ -2253,8 +2373,9 @@ class ReadAloudService:
                                     chosen = opt
                                     break
                         if chosen is not None:
-                            if hasattr(self.capturer, "insert_text"):
-                                self.capturer.insert_text(chosen + " ")
+                            edit_ctx_fn_wc = getattr(self.window_inspector, "focused_edit_context", None)
+                            edit_ctx_wc = edit_ctx_fn_wc() if callable(edit_ctx_fn_wc) else None
+                            _insert_dictated(chosen, edit_ctx_wc)
                             self.engine.say_notice(chosen)
                         else:
                             self.engine.say_notice(NOTICE_CANCELLED[notice_lang])
@@ -2287,8 +2408,8 @@ class ReadAloudService:
                                 )
                                 self.engine.say_notice(prompt_w)
                                 _settle_after_notice()
-                            elif hasattr(self.capturer, "insert_text"):
-                                self.capturer.insert_text(p_item["text"] + " ")
+                            else:
+                                _insert_dictated(p_item["text"], edit_ctx_w)
                             continue
                         if conf == "no":
                             self.engine.say_notice(NOTICE_CANCELLED[notice_lang])
@@ -2305,6 +2426,82 @@ class ReadAloudService:
                             self.engine.say_notice(NOTICE_CANCELLED[notice_lang])
                             _settle_after_notice()
                             continue
+
+                    if ptype == "delete_selected":
+                        if conf == "yes":
+                            if hasattr(self.capturer, "delete_last_word_or_sign"):
+                                self.capturer.delete_last_word_or_sign(prev_char=".")
+                            last_dictated_ended_with_word[0] = False
+                        else:
+                            self.engine.say_notice(NOTICE_KEPT_ORIGINAL[notice_lang])
+                            _settle_after_notice()
+                        continue
+
+                # 1b. Literal "write <command>" / "כתוב <פקודה>" escape when ALREADY in writing mode
+                if self._writing_mode:
+                    lit_text = match_spoken_literal_write(spoken_q)
+                    if lit_text is not None:
+                        cue_stop()
+                        edit_ctx_fn_lit = getattr(self.window_inspector, "focused_edit_context", None)
+                        edit_ctx_lit = edit_ctx_fn_lit() if callable(edit_ctx_fn_lit) else None
+                        if edit_ctx_lit is not None and getattr(edit_ctx_lit, "is_editable", True) is False:
+                            self._writing_mode = False
+                            self.engine.say_notice(NOTICE_NOT_IN_EDITABLE[notice_lang])
+                            _settle_after_notice()
+                            continue
+                        has_sel_lit = (
+                            edit_ctx_lit is not None
+                            and getattr(edit_ctx_lit, "has_selection", False) is True
+                            and isinstance(getattr(edit_ctx_lit, "selected_text", None), str)
+                            and bool(edit_ctx_lit.selected_text)
+                        )
+                        if has_sel_lit:
+                            pending_confirm = {
+                                "type": "replace_selected",
+                                "replacement": lit_text,
+                                "kind": "write",
+                            }
+                            prompt_lit = (
+                                f"יש טקסט מסומן. להחליף את הטקסט המסומן ב: {lit_text}? אמור כן או לא."
+                                if notice_lang == LANG_HE else
+                                f"Text is selected. Replace the selected text with: {lit_text}? Say yes or no."
+                            )
+                            self.engine.say_notice(prompt_lit)
+                            _settle_after_notice()
+                        else:
+                            logging.info(f"Ctrl+Alt+L: literal write command -> {lit_text!r}.")
+                            _insert_dictated(lit_text, edit_ctx_lit)
+                        continue
+
+                # 1c. Voice Help ("help please" / "עזרה בבקשה" and "help with <topic>" / "עזרה עם <נושא>")
+                help_cmd = match_spoken_help(spoken_q)
+                if help_cmd is not None:
+                    from src.voice_help import answer_help_with, build_full_voice_help
+
+                    h_kind, h_topic = help_cmd
+                    barge_in_awaiting_resume[0] = False
+                    barge_in_doc_box[0] = None
+                    barge_in_word_box[0] = None
+                    if h_kind == "full":
+                        cue_stop()
+                        logging.info(f"Ctrl+Alt+L: reading full voice commands help ({notice_lang}).")
+                        help_text = build_full_voice_help(notice_lang)
+                    else:
+                        logging.info(f"Ctrl+Alt+L: focused voice help for topic {h_topic!r} ({notice_lang}).")
+                        cue_start()
+                        try:
+                            help_text = answer_help_with(
+                                h_topic,
+                                language=notice_lang,
+                                local_model_getter=self._local_vision_model,
+                                cancelled=lambda: stop_event.is_set(),
+                            )
+                        finally:
+                            cue_stop()
+                    if help_text and not stop_event.is_set():
+                        self._read_text(help_text, play_cue=True)
+                        _settle_after_playback_start()
+                    continue
 
                 # 2. Spoken stop-speech interrupt
                 if _SPOKEN_STOP_SPEECH_RE.match(spoken_q):
@@ -2441,11 +2638,62 @@ class ReadAloudService:
                             )
                             self.engine.say_notice(prompt_w_sel)
                             _settle_after_notice()
-                        elif hasattr(self.capturer, "insert_text"):
-                            self.capturer.insert_text(w_inline + " ")
+                        else:
+                            _insert_dictated(w_inline, edit_ctx_write)
                     else:
                         self.engine.say_notice(notice)
                         _settle_after_notice()
+                    continue
+
+                # 4b. "new line" / "next line" / "שורה חדשה" / "שורה הבאה"
+                if match_spoken_new_line(spoken_q):
+                    edit_ctx_fn_nl = getattr(self.window_inspector, "focused_edit_context", None)
+                    edit_ctx_nl = edit_ctx_fn_nl() if callable(edit_ctx_fn_nl) else None
+                    if edit_ctx_nl is None or getattr(edit_ctx_nl, "is_editable", False) is True:
+                        cue_stop()
+                        use_shift = _should_use_shift_enter(edit_ctx_nl)
+                        logging.info(f"Ctrl+Alt+L: new line command (shift_enter={use_shift}).")
+                        if hasattr(self.capturer, "send_new_line"):
+                            self.capturer.send_new_line(use_shift_enter=use_shift)
+                        last_dictated_ended_with_word[0] = False
+                        continue
+                    cue_stop()
+                    self.engine.say_notice(NOTICE_NOT_IN_EDITABLE[notice_lang])
+                    _settle_after_notice()
+                    continue
+
+                # 4c. "delete" / "מחק" (delete last word or punctuation sign)
+                if match_spoken_delete(spoken_q):
+                    edit_ctx_fn_del = getattr(self.window_inspector, "focused_edit_context", None)
+                    edit_ctx_del = edit_ctx_fn_del() if callable(edit_ctx_fn_del) else None
+                    if edit_ctx_del is not None and getattr(edit_ctx_del, "is_editable", True) is False:
+                        cue_stop()
+                        self.engine.say_notice(NOTICE_NOT_IN_EDITABLE[notice_lang])
+                        _settle_after_notice()
+                        continue
+                    cue_stop()
+                    has_sel_del = (
+                        edit_ctx_del is not None
+                        and getattr(edit_ctx_del, "has_selection", False) is True
+                        and isinstance(getattr(edit_ctx_del, "selected_text", None), str)
+                        and bool(edit_ctx_del.selected_text)
+                    )
+                    if has_sel_del:
+                        pending_confirm = {"type": "delete_selected"}
+                        prompt_del = (
+                            "יש טקסט מסומן. למחוק את הטקסט המסומן? אמור כן או לא."
+                            if notice_lang == LANG_HE else
+                            "Text is selected. Delete the selected text? Say yes or no."
+                        )
+                        self.engine.say_notice(prompt_del)
+                        _settle_after_notice()
+                        continue
+                    raw_prev_del = getattr(edit_ctx_del, "prev_char", None) if edit_ctx_del is not None else None
+                    prev_del = raw_prev_del if isinstance(raw_prev_del, str) else None
+                    logging.info(f"Ctrl+Alt+L: delete last word/sign (prev_char={prev_del!r}).")
+                    if hasattr(self.capturer, "delete_last_word_or_sign"):
+                        self.capturer.delete_last_word_or_sign(prev_char=prev_del)
+                    last_dictated_ended_with_word[0] = False
                     continue
 
                 # 5. Form editable-field navigation ('next to edit' / 'הבא לערוך', 'previous to edit' / 'הקודם לערוך')
@@ -2686,8 +2934,7 @@ class ReadAloudService:
                         continue
                     cue_stop()
                     logging.info(f"Ctrl+Alt+L: dictating into editable field ({len(spoken_q)} chars).")
-                    if hasattr(self.capturer, "insert_text"):
-                        self.capturer.insert_text(spoken_q + " ")
+                    _insert_dictated(spoken_q, edit_ctx)
                     continue
 
                 # 8. "Describe the focused window" / "תאר את החלון שבפוקוס" (behaves like Ctrl+Alt+D)
