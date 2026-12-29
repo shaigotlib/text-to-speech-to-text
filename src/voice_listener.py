@@ -38,8 +38,9 @@ N_FRAMES = N_SAMPLES // HOP_LENGTH  # 3,000
 FRAME_MS = 100
 FRAME_SAMPLES = SAMPLE_RATE * FRAME_MS // 1000  # 1,600 samples = 3,200 bytes
 DEFAULT_SILENCE_TIMEOUT_S = 30.0
-END_SILENCE_S = 1.1
-MIN_SPEECH_S = 0.28
+END_SILENCE_S = 0.60
+BARGE_IN_END_SILENCE_S = 0.45
+MIN_SPEECH_S = 0.25
 MAX_UTTERANCE_S = 20.0
 MIN_SPEECH_RMS = 0.005
 # Barge-in thresholds while TTS is actively speaking (higher & sustained so speaker audio does
@@ -365,6 +366,8 @@ class WhisperTranscriber:
         self._transcribe_id = 50360
         self._notimestamps_id = 50364
         self._idle_timer: Optional[threading.Timer] = None
+        self.last_avg_logprob: Optional[float] = None
+        self.last_low_confidence: bool = False
 
     @property
     def models(self):
@@ -384,9 +387,54 @@ class WhisperTranscriber:
     def _model_dir(self) -> Optional[str]:
         return self.models.model_dir(MODEL_WHISPER)
 
-    def _ensure_loaded(self) -> None:
-        if self._model is not None:
+    def _register_cuda_dll_dirs(self) -> bool:
+        """Register the installed CUDA 12 runtime directory (from diagram-reading-cuda) so
+        CTranslate2 can load cublas64_12.dll / cudart64_12.dll for ~0.3s GPU transcription."""
+        try:
+            root = getattr(self.models, "root", None) or getattr(self.models, "models_root", None)
+            if not root or not os.path.isdir(root):
+                return False
+            for entry in os.listdir(root):
+                cand = os.path.join(root, entry)
+                if os.path.isdir(cand) and os.path.isfile(os.path.join(cand, "cublas64_12.dll")):
+                    if hasattr(os, "add_dll_directory"):
+                        try:
+                            os.add_dll_directory(cand)
+                        except OSError:
+                            pass
+                    if cand not in os.environ.get("PATH", ""):
+                        os.environ["PATH"] = cand + os.pathsep + os.environ.get("PATH", "")
+                    return True
+        except Exception:
+            pass
+        return False
+
+    def preload(self) -> None:
+        """Warm-load the Whisper model in a background thread so the first spoken command has
+        zero cold-start delay."""
+        with self._lock:
+            self._cancel_idle()
+            try:
+                self._ensure_loaded()
+            finally:
+                self._arm_idle()
+
+    def _load_whisper_model(self, ctranslate2, model_dir: str, device: str, intra_threads: int):
+        if device == "cuda":
+            return ctranslate2.models.Whisper(model_dir, device="cuda", compute_type="int8")
+        return ctranslate2.models.Whisper(
+            model_dir, device="cpu", compute_type="int8", intra_threads=intra_threads
+        )
+
+    def _ensure_loaded(self, force_cpu: bool = False) -> None:
+        if self._model is not None and not force_cpu:
             return
+        if force_cpu and self._model is not None:
+            try:
+                self._model.unload_model()
+            except Exception:
+                pass
+            self._model = None
         model_dir = self._model_dir()
         if not model_dir:
             raise RuntimeError("Voice commands component is not installed.")
@@ -416,26 +464,22 @@ class WhisperTranscriber:
         self._mel_filters = slaney_mel_filters(SAMPLE_RATE, N_FFT, self._n_mels)
 
         device = "cpu"
-        if str(self.device_pref).lower() == "cuda":
+        pref = str(self.device_pref or "auto").lower()
+        if not force_cpu and pref in ("auto", "cuda"):
             try:
                 if ctranslate2.get_cuda_device_count() > 0:
-                    device = "cuda"
+                    has_dll = self._register_cuda_dll_dirs()
+                    if has_dll or pref == "cuda":
+                        device = "cuda"
             except Exception:
                 device = "cpu"
-        intra_threads = max(2, min(4, (os.cpu_count() or 8) // 2))
+        intra_threads = max(4, min(8, (os.cpu_count() or 8) // 2))
         try:
-            if device == "cpu":
-                self._model = ctranslate2.models.Whisper(
-                    model_dir, device="cpu", compute_type="int8", intra_threads=intra_threads
-                )
-            else:
-                self._model = ctranslate2.models.Whisper(model_dir, device="cuda", compute_type="int8")
+            self._model = self._load_whisper_model(ctranslate2, model_dir, device, intra_threads)
         except Exception as e:
             if device != "cpu":
                 logging.warning(f"Whisper CUDA load failed ({e!r}); falling back to CPU.")
-                self._model = ctranslate2.models.Whisper(
-                    model_dir, device="cpu", compute_type="int8", intra_threads=intra_threads
-                )
+                self._model = self._load_whisper_model(ctranslate2, model_dir, "cpu", intra_threads)
             else:
                 raise
         logging.info(f"Loaded offline Whisper STT ({MODEL_WHISPER}) on {self._model.device} (threads={intra_threads}).")
@@ -477,7 +521,15 @@ class WhisperTranscriber:
                 mel = log_mel_spectrogram(audio, n_mels=self._n_mels, filters=self._mel_filters)
                 features = ctranslate2.StorageView.from_array(mel[None, :, :])
                 # Encode once and reuse the encoder output for both language detection and decoding.
-                encoded = self._model.encode(features)
+                try:
+                    encoded = self._model.encode(features)
+                except Exception as e:
+                    if getattr(self._model, "device", "cpu") != "cpu":
+                        logging.warning(f"Whisper CUDA encode failed ({e!r}); switching to CPU.")
+                        self._ensure_loaded(force_cpu=True)
+                        encoded = self._model.encode(features)
+                    else:
+                        raise
 
                 # Restrict auto-detection to Hebrew vs English (prevents false Arabic/Russian guesses)
                 lang = "he" if hint_language == "he" else "en"
@@ -507,6 +559,7 @@ class WhisperTranscriber:
                     [prompt],
                     beam_size=1,
                     max_length=128,
+                    return_scores=True,
                     return_no_speech_prob=True,
                     suppress_blank=True,
                     suppress_tokens=suppress,
@@ -515,6 +568,18 @@ class WhisperTranscriber:
                 no_speech_prob = float(getattr(res[0], "no_speech_prob", 0.0) or 0.0) if res else 0.0
                 tokens = res[0].sequences_ids[0] if res and res[0].sequences_ids else []
                 text = decode_whisper_tokens(tokens, self._vocab, eot_id=self._eot)
+                avg_lp: Optional[float] = None
+                try:
+                    scores = getattr(res[0], "scores", None) if res else None
+                    if scores and len(scores) > 0 and tokens:
+                        avg_lp = float(scores[0]) / max(1, len(tokens))
+                except Exception:
+                    avg_lp = None
+                self.last_avg_logprob = avg_lp
+                # Flag low confidence when average token logprob is poor or non-Latin/non-Hebrew
+                # unexpected glyphs crept into the transcript (common Whisper uncertainty signal).
+                has_alien_script = bool(re.search(r"[\u0400-\u04ff\u0600-\u06ff\u4e00-\u9fff\u3040-\u30ff]", text))
+                self.last_low_confidence = bool(has_alien_script or (avg_lp is not None and avg_lp < -0.75))
                 elapsed = time.perf_counter() - t0
                 # Short 1-word confirmations (force_language=True, e.g. 'yes' / 'כן') often get a
                 # higher no_speech_prob despite an exact transcript; use a looser cutoff for them.
@@ -525,7 +590,11 @@ class WhisperTranscriber:
                         f"no_speech={no_speech_prob:.2f}): {text!r}"
                     )
                     return "", lang
-                logging.info(f"Whisper transcribed ({lang}, {elapsed:.2f}s): {text!r}")
+                logging.info(
+                    f"Whisper transcribed ({lang}, {elapsed:.2f}s"
+                    + (f", lp={avg_lp:.2f}" if avg_lp is not None else "")
+                    + f"): {text!r}"
+                )
                 return text.strip(), lang
             finally:
                 self._arm_idle()
@@ -538,6 +607,8 @@ class ListenResult:
     text: str = ""
     language: str = "en"
     error: str = ""
+    avg_logprob: Optional[float] = None
+    low_confidence: bool = False
 
 
 def chunk_rms(samples: np.ndarray) -> float:
@@ -656,6 +727,7 @@ class VoiceListener:
         last_voice_at = 0.0
         voiced_frames = 0
         barge_in_buf: List[np.ndarray] = []
+        barge_in_utterance = False
         was_tts = False
         settle_until = 0.0
         frame_s = FRAME_MS / 1000.0
@@ -690,6 +762,7 @@ class VoiceListener:
                                 except Exception:
                                     pass
                             speaking = True
+                            barge_in_utterance = True
                             was_tts = False
                             speech_started_at = now - len(barge_in_buf) * frame_s
                             last_voice_at = now
@@ -743,11 +816,13 @@ class VoiceListener:
                 speech_dur = now - speech_started_at
                 quiet_dur = now - last_voice_at
                 voiced_s = voiced_frames * frame_s
-                if quiet_dur >= end_sil or speech_dur >= self.max_utterance_s:
+                cur_end_sil = BARGE_IN_END_SILENCE_S if (barge_in_utterance and end_silence_s is None) else end_sil
+                if quiet_dur >= cur_end_sil or speech_dur >= self.max_utterance_s:
                     if voiced_s < min_sp:
                         # Too brief (e.g. a click/cough/tap): discard and keep waiting for real speech
                         logging.debug(f"Voice VAD discarded brief sound ({voiced_s:.2f}s voiced < {min_sp:.2f}s).")
                         speaking = False
+                        barge_in_utterance = False
                         speech_chunks = []
                         voiced_frames = 0
                         if now - t_start >= timeout_s:
@@ -770,14 +845,27 @@ class VoiceListener:
                     else:
                         text, lang = self.transcriber.transcribe(audio, hint_language=hint_language)
                     if text and any(ch.isalnum() for ch in text) and not is_whisper_hallucination(text):
-                        return ListenResult("speech", text=text, language=lang)
+                        avg_lp = getattr(self.transcriber, "last_avg_logprob", None)
+                        low_conf = bool(getattr(self.transcriber, "last_low_confidence", False))
+                        return ListenResult(
+                            "speech",
+                            text=text,
+                            language=lang,
+                            avg_logprob=avg_lp,
+                            low_confidence=low_conf,
+                        )
                     if callable(on_transcribe_empty):
                         try:
                             on_transcribe_empty()
                         except Exception:
                             pass
+                    # If the user interrupted active reading with voice barge-in and we could not
+                    # understand what they said, notify caller immediately instead of going silent!
+                    if barge_in_utterance:
+                        return ListenResult("unclear", language=lang)
                     # Empty / noise / hallucination: keep listening within remaining silence timeout
                     speaking = False
+                    barge_in_utterance = False
                     speech_chunks = []
                     voiced_frames = 0
                     if now - t_start >= timeout_s:

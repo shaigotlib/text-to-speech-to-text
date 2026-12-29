@@ -97,8 +97,12 @@ COMPACT_GROUP_MAX_HEIGHT = 64
 COMPACT_GROUP_MAX_WIDTH = 700
 COMPACT_GROUP_MAX_CHARS = 250
 COMPACT_GROUP_MAX_LEAVES = 12
-MAX_POINTER_TEXT_CHARS = 4000
+CARD_BOX_MAX_HEIGHT = 900
+CARD_BOX_MAX_WIDTH = 1100
+CARD_BOX_MIN_CHARS = 24
+MAX_POINTER_TEXT_CHARS = 12000
 MAX_INTERACTIVE_GROUP_AREA = 300_000  # avoid reading an entire viewport div that happens to have onClick
+UIA_SCROLL_PATTERN = 10004
 OBJECT_REPLACEMENT = "￼"
 PW_RENDERFULLCONTENT = 2
 HIDE_SELECTION_REPAINT_SECONDS = 0.15
@@ -385,7 +389,9 @@ class UiaBackend:
     def _text_pattern(self, element, UIA):
         try:
             p = element.GetCurrentPattern(UIA_TEXT_PATTERN)
-            return p.QueryInterface(UIA.IUIAutomationTextPattern) if p else None
+            if not p:
+                return None
+            return p.QueryInterface(UIA.IUIAutomationTextPattern) if hasattr(p, "QueryInterface") else p
         except Exception:
             return None
 
@@ -806,6 +812,134 @@ class UiaBackend:
             target = parent
         return target
 
+    def _is_scrollable_viewport(self, element, UIA) -> bool:
+        """True when ``element`` is a tall vertically scrollable viewport/feed (e.g. a whole chat
+        history) that we must never promote into when reading a single card/box."""
+        try:
+            r = self._rect(element)
+            if height(r) <= 650:
+                return False
+            sp = element.GetCurrentPattern(UIA_SCROLL_PATTERN) if hasattr(element, "GetCurrentPattern") else None
+            if sp is not None:
+                iface = getattr(UIA, "IUIAutomationScrollPattern", None)
+                if iface is not None and hasattr(sp, "QueryInterface"):
+                    try:
+                        sp = sp.QueryInterface(iface)
+                    except Exception:
+                        pass
+                if bool(getattr(sp, "CurrentVerticallyScrollable", False)):
+                    return True
+        except Exception:
+            pass
+        return False
+
+    def _enclosing_viewport_rect(self, element, walker) -> Optional[Rect]:
+        """Bounding rect of the nearest enclosing Document/Window/Pane ancestor, if any."""
+        cur = element
+        for _ in range(12):
+            try:
+                cur = walker.GetParentElement(cur)
+            except Exception:
+                break
+            if not cur:
+                break
+            try:
+                if cur.CurrentControlType in (UIA_DOCUMENT, UIA_WINDOW, UIA_PANE):
+                    r = self._rect(cur)
+                    if width(r) > 0 and height(r) > 0:
+                        return r
+            except Exception:
+                break
+        return None
+
+    def _collect_card_texts(self, root, walker, max_nodes: int = 300, max_depth: int = 12) -> List[str]:
+        """Collect all visible text inside an unselectable multi-line card/box (e.g. Antigravity's
+        'Implementation Plan' preview box), including headings, paragraphs, bullet UIA_LIST_ITEMs,
+        and hyperlink text while skipping standalone action buttons (Open/Proceed) and nested views."""
+        if not hasattr(walker, "GetFirstChildElement") or not hasattr(walker, "GetNextSiblingElement"):
+            return []
+        pieces: List[str] = []
+        visited = 0
+        stop_types = (UIA_DOCUMENT, UIA_WINDOW, UIA_EDIT, UIA_MENU_ITEM, UIA_TREE_ITEM, UIA_BUTTON)
+
+        def walk(node, depth: int) -> None:
+            nonlocal visited
+            if depth > max_depth or visited >= max_nodes:
+                return
+            try:
+                child = walker.GetFirstChildElement(node)
+            except Exception:
+                return
+            while child and visited < max_nodes:
+                visited += 1
+                try:
+                    offscreen = bool(child.CurrentIsOffscreen)
+                    ctype = child.CurrentControlType
+                except Exception:
+                    offscreen, ctype = False, 0
+                if not offscreen and ctype not in stop_types:
+                    if ctype == UIA_TEXT:
+                        t = self._clean_text(getattr(child, "CurrentName", ""))
+                        if t and (not pieces or pieces[-1] != t):
+                            pieces.append(t)
+                    else:
+                        walk(child, depth + 1)
+                try:
+                    child = walker.GetNextSiblingElement(child)
+                except Exception:
+                    break
+
+        walk(root, 1)
+        return pieces
+
+    def _promote_unselectable_card(self, element, walker, UIA) -> Optional[str]:
+        """For an unselectable hover inside a bounded multi-line card/preview box (such as
+        Antigravity's 'Implementation Plan' box), climb to the enclosing card Group/Custom
+        container (stopping before scroll feeds/viewports) and return its full readable text."""
+        viewport = self._enclosing_viewport_rect(element, walker)
+        vp_area = area(viewport) if viewport else 0
+        best_text: Optional[str] = None
+        cur = element
+        for step in range(6):
+            if step > 0:
+                try:
+                    cur = walker.GetParentElement(cur)
+                except Exception:
+                    break
+            if not cur:
+                break
+            try:
+                ctype = cur.CurrentControlType
+                r = self._rect(cur)
+            except Exception:
+                break
+            if ctype in POINTER_TEXT_STOP_TYPES:
+                break
+            if ctype not in (UIA_GROUP, UIA_CUSTOM):
+                continue
+            if self._is_scrollable_viewport(cur, UIA):
+                break
+            w, h = width(r), height(r)
+            if not (0 < h <= CARD_BOX_MAX_HEIGHT and 0 < w <= CARD_BOX_MAX_WIDTH):
+                # Reached a container larger than a card -> stop climbing
+                if h > CARD_BOX_MAX_HEIGHT or w > CARD_BOX_MAX_WIDTH:
+                    break
+                continue
+            if vp_area > 0 and area(r) >= vp_area * 0.85:
+                break
+            leaves = self._collect_card_texts(cur, walker)
+            if not leaves:
+                continue
+            joined = self._clean_text("\n".join(leaves))
+            if not joined or len(joined) > MAX_POINTER_TEXT_CHARS or not any(c.isalnum() for c in joined):
+                continue
+            # Require multi-piece or substantial body text so empty wrappers / toolbar button rows
+            # are never mistaken for content cards.
+            if len(leaves) >= 2 or len(joined) >= CARD_BOX_MIN_CHARS:
+                if best_text is None or len(joined) > len(best_text):
+                    best_text = joined
+        return best_text
+
     def _element_text(self, element, walker, UIA) -> Optional[str]:
         """Readable text of ``element`` combining Name, child Text spans, and Value without duplication."""
         try:
@@ -852,6 +986,11 @@ class UiaBackend:
                 return None
         except Exception:
             return None
+        # A control exposing TextPattern directly (e.g. Windows Terminal TermControl or conhost
+        # Text Area, which have CurrentControlType == UIA_TEXT and CurrentName == 'Windows PowerShell')
+        # is a selectable text viewport, never an unselectable UI label.
+        if self._text_pattern(hit, UIA) is not None:
+            return None
         walker = uia.RawViewWalker
         if self._has_edit_ancestor(hit, walker):
             return None
@@ -867,6 +1006,8 @@ class UiaBackend:
             except Exception:
                 break
             if ctype in POINTER_TEXT_STOP_TYPES:
+                break
+            if self._text_pattern(e, UIA) is not None:
                 break
             if ctype in UNSELECTABLE_CONTROL_TYPES:
                 return self._element_text(e, walker, UIA)
@@ -890,7 +1031,12 @@ class UiaBackend:
             selectable_doc = self._has_selectable_text_ancestor(hit, walker, UIA)
             if not selectable_doc or not cursor_is_ibeam:
                 target = self._promote_compact_group(hit, walker)
-                return self._element_text(target, walker, UIA)
+                compact_txt = self._element_text(target, walker, UIA)
+                if not cursor_is_ibeam:
+                    card_txt = self._promote_unselectable_card(target, walker, UIA)
+                    if card_txt and (not compact_txt or len(card_txt) > len(compact_txt)):
+                        return card_txt
+                return compact_txt
         elif hit_type in (UIA_GROUP, UIA_CUSTOM) and not cursor_is_ibeam:
             try:
                 r = self._rect(hit)
@@ -898,7 +1044,12 @@ class UiaBackend:
                 r = (0, 0, 0, 0)
             if 0 < height(r) <= COMPACT_GROUP_MAX_HEIGHT and 0 < width(r) <= COMPACT_GROUP_MAX_WIDTH \
                     and not self._has_interactive_child(hit, walker):
-                return self._element_text(hit, walker, UIA)
+                compact_txt = self._element_text(hit, walker, UIA)
+                if compact_txt:
+                    return compact_txt
+            card_txt = self._promote_unselectable_card(hit, walker, UIA)
+            if card_txt:
+                return card_txt
         return None
 
 

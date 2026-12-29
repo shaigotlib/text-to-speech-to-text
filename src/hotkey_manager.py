@@ -15,6 +15,7 @@ MOD_WIN = 0x0008
 MOD_NOREPEAT = 0x4000
 
 # Virtual Key Codes
+VK_RETURN = 0x0D
 VK_SPACE = 0x20
 VK_LEFT = 0x25
 VK_UP = 0x26
@@ -41,7 +42,9 @@ WM_USER_REREGISTER_ALL = win32con.WM_USER + 103
 
 def vk_to_key_str(vk_code: int) -> str:
     """Map common VK codes to key names."""
-    if vk_code == VK_SPACE:
+    if vk_code == VK_RETURN:
+        return "enter"
+    elif vk_code == VK_SPACE:
         return "space"
     elif vk_code == VK_LEFT:
         return "left"
@@ -73,7 +76,7 @@ class HotkeyManager:
     - Includes a background watchdog ensuring hotkeys never drop across power transitions.
     """
 
-    def __init__(self):
+    def __init__(self, on_system_resume: Optional[Callable[[], None]] = None):
         self._running = False
         self._lock = threading.Lock()
         self._hotkeys: Dict[int, Dict[str, Any]] = {}
@@ -84,6 +87,23 @@ class HotkeyManager:
         self._user32 = ctypes.windll.user32
         self._wtsapi32 = ctypes.windll.wtsapi32
         self._wts_registered = False
+        self._on_system_resume: Optional[Callable[[], None]] = on_system_resume
+
+    def set_on_system_resume(self, callback: Optional[Callable[[], None]]) -> None:
+        """Register a callback invoked asynchronously on sleep/wake or session unlock."""
+        self._on_system_resume = callback
+
+    def _notify_system_resume(self) -> None:
+        cb = self._on_system_resume
+        if callable(cb):
+            threading.Thread(target=self._run_resume_callback, args=(cb,), daemon=True, name="SystemResumeHook").start()
+
+    @staticmethod
+    def _run_resume_callback(cb: Callable[[], None]) -> None:
+        try:
+            cb()
+        except Exception as e:
+            logging.debug(f"System resume callback failed: {e!r}")
 
     def add_hotkey(self, hotkey_id: int, modifiers: int, vk_code: int, callback: Callable) -> bool:
         """Register a hotkey specification with a callback."""
@@ -194,12 +214,14 @@ class HotkeyManager:
             if wparam in (PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND):
                 logging.info(f"System resumed from sleep/standby (PBT={wparam}). Re-registering hotkeys...")
                 self._reregister_all_internal(hwnd, verbose=True)
+                self._notify_system_resume()
             return 1
         elif msg == WM_WTSSESSION_CHANGE:
             # User unlocked the laptop or logged back in
             if wparam in (WTS_SESSION_UNLOCK, WTS_SESSION_LOGON):
                 logging.info(f"Windows session unlock/logon detected (WTS={wparam}). Re-registering hotkeys...")
                 self._reregister_all_internal(hwnd, verbose=True)
+                self._notify_system_resume()
             return 0
         elif msg == win32con.WM_DESTROY:
             if self._wts_registered:
@@ -235,6 +257,8 @@ class HotkeyManager:
                         win32api.PostMessage(hwnd, WM_USER_REREGISTER_ALL, 0, 0)
                 except Exception:
                     pass
+                if slept:
+                    self._notify_system_resume()
 
     def _run(self) -> None:
         """Message pump thread procedure."""

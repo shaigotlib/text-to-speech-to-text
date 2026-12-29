@@ -1027,6 +1027,64 @@ if (-not $InstallInPlace -and ($ScriptDir.TrimEnd('\') -ne $StandardAppDir.TrimE
     Write-Host "[OK] Using installation directory: $TargetWorkingDir" -ForegroundColor Green
 }
 
+# Create or safely merge spech-to-text.cng (preserving user customizations, adding new shortcuts,
+# migrating untouched old defaults with a clear note, and alerting on any shortcut conflicts).
+$ShortcutsConfigPath = Join-Path $TargetWorkingDir "spech-to-text.cng"
+$oldPyPath = $env:PYTHONPATH
+try {
+    $env:PYTHONPATH = $TargetWorkingDir
+    $mergeOut = & "$PythonExe" -m src.shortcut_config install --target "$ShortcutsConfigPath" --json 2>&1
+    $mergeExit = $LASTEXITCODE
+} finally {
+    $env:PYTHONPATH = $oldPyPath
+}
+if ($mergeExit -eq 0 -and $mergeOut) {
+    try {
+        $mergeReport = ($mergeOut -join "`n") | ConvertFrom-Json
+        if ($mergeReport.created) {
+            Add-CreatedPath $ShortcutsConfigPath "file" "keyboard shortcuts JSON configuration (spech-to-text.cng)"
+            Write-Host "[OK] Keyboard shortcuts configuration created: $ShortcutsConfigPath" -ForegroundColor Green
+        } else {
+            Write-Host "[OK] Existing keyboard shortcuts configuration preserved: $ShortcutsConfigPath" -ForegroundColor Green
+        }
+        foreach ($mig in @($mergeReport.migrated)) {
+            if ($mig -and $mig.Count -ge 3) {
+                Write-Host "[NOTE] Shortcut updated in this version: '$($mig[0])' changed from '$($mig[1])' to '$($mig[2])'." -ForegroundColor Cyan
+            }
+        }
+        foreach ($pres in @($mergeReport.preserved_custom)) {
+            if ($pres -and $pres.Count -ge 2) {
+                Write-Host "[OK] Kept your custom shortcut for '$($pres[0])' ('$($pres[1])') without overriding it." -ForegroundColor Green
+            }
+        }
+        foreach ($add in @($mergeReport.added)) {
+            if ($add -and $add.Count -ge 2) {
+                Write-Host "[NOTE] Added new shortcut to config: '$($add[0])' = '$($add[1])'." -ForegroundColor Cyan
+            }
+        }
+        foreach ($warn in @($mergeReport.warnings)) {
+            if ($warn) { Write-Host "[WARNING] $warn" -ForegroundColor Yellow }
+        }
+        $conflicts = @($mergeReport.conflicts | Where-Object { $_ })
+        if ($conflicts.Count -gt 0) {
+            Write-Host ""
+            Write-Host "=================================================================" -ForegroundColor Red
+            Write-Host " [WARNING] KEYBOARD SHORTCUT CONFIGURATION CONFLICT DETECTED" -ForegroundColor Red
+            Write-Host "=================================================================" -ForegroundColor Red
+            foreach ($conf in $conflicts) {
+                Write-Host "  * $conf" -ForegroundColor Yellow
+            }
+            Write-Host "  Edit: $ShortcutsConfigPath (and restart the tool to apply)." -ForegroundColor Yellow
+            Write-Host "=================================================================" -ForegroundColor Red
+            Write-Host ""
+        }
+    } catch {
+        Write-Warning "Could not parse shortcut config merge output: $mergeOut"
+    }
+} else {
+    Write-Warning "Shortcut configuration merge returned exit code $mergeExit : $mergeOut"
+}
+
 $StartupFolder = [System.Environment]::GetFolderPath([System.Environment+SpecialFolder]::Startup)
 if ($SandboxRoot) {
     $StartupFolder = Join-Path $SandboxRoot "Startup"

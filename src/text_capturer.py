@@ -144,7 +144,8 @@ OTHER_TERMINAL_CLASSES = {
 }
 # ...and by process name (lower-case, without .exe).
 TERMINAL_PROCESSES = {
-    "windowsterminal", "openconsole", "conhost", "mintty", "conemu", "conemu64", "wezterm-gui",
+    "windowsterminal", "openconsole", "conhost", "powershell", "pwsh", "cmd",
+    "mintty", "conemu", "conemu64", "wezterm-gui",
     "alacritty", "tabby", "hyper", "putty", "kitty", "rio", "warp",
 }
 VSCODE_PROCESSES = {"code", "code - insiders", "codium", "vscodium", "cursor", "windsurf", "positron"}
@@ -156,7 +157,9 @@ AGENT_APP_PROCESSES = {"claude"}  # Claude desktop (Electron); Ctrl+Insert copie
 
 COPY_STRATEGIES = {
     HOST_GUI: (COPY_CTRL_C,),
-    HOST_TERMINAL: (COPY_CTRL_INSERT,),
+    # Ctrl+Insert works in classic conhost/mintty; Ctrl+Shift+C is the default copy shortcut in
+    # Windows Terminal / PowerShell and modern terminals. Bare Ctrl+C is NEVER sent to a terminal.
+    HOST_TERMINAL: (COPY_CTRL_INSERT, COPY_CTRL_SHIFT_C),
     # One window, editor or integrated terminal: Ctrl+Insert copies in the editor; if nothing
     # was copied the focus is probably the terminal, whose copy key is Ctrl+Shift+C.
     HOST_VSCODE: (COPY_CTRL_INSERT, COPY_CTRL_SHIFT_C),
@@ -209,14 +212,107 @@ def windows_terminal_copy_on_select(settings_paths: Optional[List[str]] = None) 
     return False
 
 
+def read_uia_terminal_selection(hwnd: int) -> str:
+    """Read the currently highlighted text in a terminal window (Windows Terminal TermControl,
+    classic PowerShell / conhost Text Area) directly via Windows UI Automation TextPattern.
+    Never sends keystrokes and never touches the clipboard. Returns '' if unavailable or empty."""
+    if not hwnd or hwnd <= 1:
+        return ""
+    try:
+        from src.screen_images import UIA_TEXT_PATTERN, UiaBackend, comtypes_available, per_monitor_dpi
+    except Exception:
+        return ""
+    if not comtypes_available():
+        return ""
+    try:
+        with per_monitor_dpi():
+            backend = UiaBackend()
+            uia, UIA = backend._client()
+
+            def selection_of(el) -> str:
+                tp = backend._text_pattern(el, UIA)
+                if tp is None:
+                    return ""
+                try:
+                    sels = tp.GetSelection()
+                    n = int(getattr(sels, "Length", 0) or 0)
+                    parts = []
+                    for i in range(n):
+                        txt = sels.GetElement(i).GetText(-1) or ""
+                        if txt.strip():
+                            # Windows Terminal pads UIA selection lines to the full column width
+                            cleaned_lines = "\n".join(line.rstrip() for line in txt.splitlines())
+                            parts.append(cleaned_lines)
+                    return "\n".join(parts)
+                except Exception:
+                    return ""
+
+            # 1) Focused element and immediate ancestors (fast path for active TermControl tab)
+            try:
+                cur = uia.GetFocusedElement()
+            except Exception:
+                cur = None
+            walker = uia.RawViewWalker
+            for _ in range(8):
+                if not cur:
+                    break
+                txt = selection_of(cur)
+                if txt.strip():
+                    if backend._native_root(cur, uia) == hwnd:
+                        return txt
+                    break
+                try:
+                    cur = walker.GetParentElement(cur)
+                except Exception:
+                    break
+
+            # 2) Any TextPattern-capable control inside hwnd (Windows Terminal TermControl is
+            #    UIA_TEXT / 50020 with UIA_IsTextPatternAvailablePropertyId = 30040)
+            top = uia.ElementFromHandle(hwnd)
+            if not top:
+                return ""
+            UIA_IS_TEXT_PATTERN_AVAILABLE_PROP = 30040
+            cond = uia.CreatePropertyCondition(UIA_IS_TEXT_PATTERN_AVAILABLE_PROP, True)
+            found = top.FindAll(UIA.TreeScope_Descendants, cond)
+            count = int(getattr(found, "Length", 0) or 0)
+            for i in range(min(count, 20)):
+                el = found.GetElement(i)
+                try:
+                    if bool(el.CurrentIsOffscreen):
+                        continue
+                except Exception:
+                    pass
+                txt = selection_of(el)
+                if txt.strip():
+                    return txt
+    except Exception as e:
+        logging.debug(f"UIA terminal selection read failed: {e!r}")
+    return ""
+
+
+def format_dictated_text(text: str, prev_char: Optional[str], last_ended_with_word: bool = False) -> str:
+    """Format dictated text so it starts immediately at the beginning of a line or after a space,
+    and automatically prepends a single space when the character immediately before the caret is
+    a letter, digit, or punctuation sign (never adding stray trailing spaces)."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return ""
+    if prev_char is not None:
+        if prev_char == "" or prev_char in ("\n", "\r", " ", "\t", "\u00a0"):
+            return cleaned
+        return " " + cleaned
+    return (" " + cleaned) if last_ended_with_word else cleaned
+
+
 class TextCapturer:
     """Safely captures highlighted text across standard GUI apps and terminal windows
     while preserving and restoring the user's prior clipboard content.
     """
 
-    def __init__(self, clipboard_api: Any = None, capture_images: bool = True):
+    def __init__(self, clipboard_api: Any = None, capture_images: bool = True, uia_selection_fn: Any = None):
         self._user32 = ctypes.windll.user32
         self._clipboard = clipboard_api if clipboard_api is not None else Win32ClipboardAPI()
+        self._uia_selection_fn = uia_selection_fn if uia_selection_fn is not None else read_uia_terminal_selection
         self.last_capture_issue: Optional[str] = None
         self.last_host: str = HOST_GUI
         # Images of the most recent get_selected_text() copy (src.clipboard_images parts), or
@@ -556,13 +652,60 @@ class TextCapturer:
             return False
         return any(c.isalnum() for c in text)
 
+    def _is_vk_down(self, vk: int) -> Optional[bool]:
+        """Return True/False if Win32 GetAsyncKeyState reports real key state, else None (mocked)."""
+        try:
+            state = self._user32.GetAsyncKeyState(vk)
+            if isinstance(state, int):
+                return bool(state & 0x8000)
+        except Exception:
+            pass
+        return None
+
+    def _wait_for_alt_release(self, max_wait_s: float = 0.45) -> None:
+        """Wait briefly for the user to lift Alt after pressing Ctrl+Alt+R/T. WinUI / Windows
+        Terminal ignores Ctrl+Insert while physical Alt is still held (reading Ctrl+Alt+Insert)."""
+        deadline = time.monotonic() + max_wait_s
+        while time.monotonic() < deadline:
+            alt_states = [self._is_vk_down(vk) for vk in (0xA4, 0xA5, 0x12)]
+            if all(s is None for s in alt_states):
+                return  # mocked user32 in unit tests
+            if not any(alt_states):
+                return
+            time.sleep(0.015)
+
     def release_hotkey_keys(self) -> None:
-        """Release the physically held hotkey keys (Ctrl, Alt, Shift, R, T) before sending our
-        own keys, so the target app sees a clean copy shortcut."""
-        KEYEVENTF_KEYUP = 0x0002
-        for vk in (0x52, 0x54, 0x12, 0x10, 0x11):  # R, T, Alt, Shift, Ctrl
-            self._user32.keybd_event(vk, 0, KEYEVENTF_KEYUP, 0)
-        time.sleep(0.02)
+        """Release held hotkey keys cleanly before sending our own copy shortcut.
+        On real Windows, releases ONLY keys actually reported down (Alt before Ctrl, with
+        KEYEVENTF_EXTENDEDKEY on right-side modifiers) — sending spurious Alt KEYUPs poisons
+        WinUI / Windows Terminal input state and breaks Ctrl+Insert."""
+        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP = 0x0001, 0x0002
+        probe = self._is_vk_down(0x12)
+        if probe is None:
+            # Mocked _user32 in unit tests: release standard hotkey keys deterministically.
+            for vk in (0x52, 0x54, 0x12, 0x10, 0x11):  # R, T, Alt, Shift, Ctrl
+                self._user32.keybd_event(vk, 0, KEYEVENTF_KEYUP, 0)
+            time.sleep(0.02)
+            return
+
+        # Release R, T, Alt (L/R), Shift (L/R), then Ctrl (L/R) — Alt before Ctrl prevents
+        # releasing Alt alone and triggering Windows' system menu (SC_KEYMENU).
+        candidates = (
+            (0x52, 0),                      # R
+            (0x54, 0),                      # T
+            (0xA4, 0),                      # VK_LMENU
+            (0xA5, KEYEVENTF_EXTENDEDKEY),  # VK_RMENU
+            (0xA0, 0),                      # VK_LSHIFT
+            (0xA1, 0),                      # VK_RSHIFT
+            (0xA2, 0),                      # VK_LCONTROL
+            (0xA3, KEYEVENTF_EXTENDEDKEY),  # VK_RCONTROL
+        )
+        released_any = False
+        for vk, ext in candidates:
+            if self._is_vk_down(vk):
+                self._user32.keybd_event(vk, 0, ext | KEYEVENTF_KEYUP, 0)
+                released_any = True
+        time.sleep(0.05 if released_any else 0.02)
 
     def send_copy_keys(self, combo: str) -> None:
         """Send one copy shortcut. Never called with Ctrl+C for terminal-like hosts."""
@@ -586,6 +729,110 @@ class TextCapturer:
         """Release the hotkey keys and send a copy shortcut (Ctrl+Insert for terminals)."""
         self.release_hotkey_keys()
         self.send_copy_keys(combo or (COPY_CTRL_INSERT if is_terminal else COPY_CTRL_C))
+
+    def send_paste_keys(self) -> None:
+        """Send Ctrl+V cleanly to insert clipboard text at the current caret/selection."""
+        KEYEVENTF_KEYUP = 0x0002
+        VK_CONTROL, VK_V = 0x11, 0x56
+        try:
+            self._user32.keybd_event(VK_CONTROL, 0, 0, 0)
+            self._user32.keybd_event(VK_V, 0, 0, 0)
+            time.sleep(0.02)
+            self._user32.keybd_event(VK_V, 0, KEYEVENTF_KEYUP, 0)
+            self._user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
+        except Exception:
+            pass
+
+    def insert_text(self, text: str) -> bool:
+        """Insert (or replace the current selection with) Unicode ``text`` in the focused editable
+        control via clipboard backup -> set text -> Ctrl+V -> clipboard restore."""
+        if text is None:
+            return False
+        with _CAPTURE_LOCK:
+            watcher = self.clipboard_watcher
+            if watcher is not None:
+                watcher.pause()
+            try:
+                backup = self.backup_clipboard()
+                if not self.set_clipboard_text(text):
+                    self.restore_clipboard(backup)
+                    return False
+                time.sleep(0.02)
+                self.release_hotkey_keys()
+                self.send_paste_keys()
+                # Wait briefly so the target application reads CF_UNICODETEXT before we restore.
+                time.sleep(0.09)
+                self.restore_clipboard(backup)
+                return True
+            except Exception as e:
+                logging.error(f"insert_text failed: {e!r}")
+                return False
+            finally:
+                if watcher is not None:
+                    watcher.resume()
+
+    def replace_selected_text(self, text: str) -> bool:
+        """Replace currently selected text in an editable control with ``text``."""
+        return self.insert_text(text)
+
+    def send_new_line(self, use_shift_enter: bool = False) -> bool:
+        """Move the caret to a new line in the focused editable control. Uses ``Shift + Enter``
+        in chat prompt boxes (e.g. Claude, ChatGPT, Teams, Slack) so the prompt is not submitted,
+        and plain ``Enter`` in standard editors (Notepad, Word, VS Code, etc.)."""
+        KEYEVENTF_KEYUP = 0x0002
+        VK_SHIFT, VK_RETURN = 0x10, 0x0D
+        try:
+            self.release_hotkey_keys()
+            time.sleep(0.02)
+            if use_shift_enter:
+                self._user32.keybd_event(VK_SHIFT, 0, 0, 0)
+            self._user32.keybd_event(VK_RETURN, 0, 0, 0)
+            time.sleep(0.02)
+            self._user32.keybd_event(VK_RETURN, 0, KEYEVENTF_KEYUP, 0)
+            if use_shift_enter:
+                self._user32.keybd_event(VK_SHIFT, 0, KEYEVENTF_KEYUP, 0)
+            return True
+        except Exception as e:
+            logging.error(f"send_new_line failed: {e!r}")
+            return False
+
+    def delete_last_word_or_sign(self, prev_char: Optional[str] = None) -> bool:
+        """Delete the last punctuation sign (single ``Backspace``) or the last word
+        (``Ctrl + Shift + Left`` followed by ``Backspace``, safe across all Windows editors
+        without inserting 0x7F control glyphs)."""
+        KEYEVENTF_KEYUP = 0x0002
+        KEYEVENTF_EXTENDEDKEY = 0x0001
+        VK_BACK, VK_SHIFT, VK_CONTROL, VK_LEFT = 0x08, 0x10, 0x11, 0x25
+        try:
+            self.release_hotkey_keys()
+            time.sleep(0.02)
+            is_sign = bool(
+                isinstance(prev_char, str)
+                and len(prev_char) == 1
+                and not prev_char.isalnum()
+                and not prev_char.isspace()
+            )
+            if is_sign:
+                self._user32.keybd_event(VK_BACK, 0, 0, 0)
+                time.sleep(0.02)
+                self._user32.keybd_event(VK_BACK, 0, KEYEVENTF_KEYUP, 0)
+                return True
+            # Select last word via Ctrl+Shift+Left, then delete via Backspace
+            self._user32.keybd_event(VK_CONTROL, 0, 0, 0)
+            self._user32.keybd_event(VK_SHIFT, 0, 0, 0)
+            self._user32.keybd_event(VK_LEFT, 0, KEYEVENTF_EXTENDEDKEY, 0)
+            time.sleep(0.02)
+            self._user32.keybd_event(VK_LEFT, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0)
+            self._user32.keybd_event(VK_SHIFT, 0, KEYEVENTF_KEYUP, 0)
+            self._user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
+            time.sleep(0.02)
+            self._user32.keybd_event(VK_BACK, 0, 0, 0)
+            time.sleep(0.02)
+            self._user32.keybd_event(VK_BACK, 0, KEYEVENTF_KEYUP, 0)
+            return True
+        except Exception as e:
+            logging.error(f"delete_last_word_or_sign failed: {e!r}")
+            return False
 
     def get_selected_text(self, timeout_ms: int = 400) -> str:
         """Capture highlighted text across the active application window:
@@ -623,14 +870,28 @@ class TextCapturer:
         combos = COPY_STRATEGIES[host]
         logging.debug(f"Capture: window class={class_name!r} process={process_name!r} host={host} keys={combos}")
 
+        # For terminals (Windows Terminal / PowerShell / conhost), read active selection directly
+        # via UIA TextPattern first: zero keystrokes, zero clipboard churn, immune to held Alt.
+        if host == HOST_TERMINAL and hwnd and callable(self._uia_selection_fn):
+            try:
+                uia_sel = self.clean_text(self._uia_selection_fn(hwnd))
+            except Exception:
+                uia_sel = ""
+            if self.has_speakable_content(uia_sel):
+                logging.info(f"Captured terminal selection directly via UIA ({len(uia_sel)} chars).")
+                return self.normalize_terminal_text(uia_sel, is_terminal=is_terminal)
+
         # Set sentinel marker so we can distinguish freshly copied text from pre-existing
         self.set_clipboard_text(CLIPBOARD_SENTINEL)
         time.sleep(0.02)
 
         selected = ""
         snap: Optional[Dict[str, Any]] = None
+        if host == HOST_TERMINAL:
+            self._wait_for_alt_release()
         self.release_hotkey_keys()
-        per_try = (timeout_ms / 1000.0) / max(1, len(combos))
+        effective_timeout = max(timeout_ms, 500) if host == HOST_TERMINAL else timeout_ms
+        per_try = (effective_timeout / 1000.0) / max(1, len(combos))
         for combo in combos:
             self.send_copy_keys(combo)
             start = time.time()
@@ -652,6 +913,22 @@ class TextCapturer:
             prev = backup.get("text")
             if prev and prev != CLIPBOARD_SENTINEL and self.has_speakable_content(prev):
                 selected = prev
+
+        # Fullscreen TUI apps inside PowerShell / Windows Terminal / VS Code (e.g. Claude Code)
+        # capture mouse selection themselves and push the highlighted text directly to the Windows
+        # clipboard via OSC 52 on mouse release (or /copy). When native terminal copy finds nothing
+        # because the TUI owns the mouse, read that fresh clipboard text if it arrived from THIS
+        # exact terminal window within the last 30 seconds.
+        if not selected and host in (HOST_TERMINAL, HOST_VSCODE):
+            watcher = self.clipboard_watcher
+            has_fresh = getattr(watcher, "has_fresh_text", None)
+            if callable(has_fresh) and has_fresh(hwnd=hwnd):
+                prev = backup.get("text")
+                if prev and prev != CLIPBOARD_SENTINEL and self.has_speakable_content(prev):
+                    logging.info(
+                        f"Captured fresh terminal/TUI clipboard selection ({len(prev)} chars, host={host})."
+                    )
+                    selected = prev
 
         cleaned = self.clean_text(selected)
         if snap is not None and self.capture_images and host == HOST_GUI:

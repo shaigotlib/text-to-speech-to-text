@@ -17,6 +17,10 @@ from src.read_aloud_service import (
     LINK_CONFIRM_LISTEN_SECONDS,
     NOTICE_BROWSER_BACK,
     NOTICE_BROWSER_FORWARD,
+    NOTICE_BROWSER_SCROLL,
+    NOTICE_BROWSER_SELECT_NOT_FOUND,
+    NOTICE_BROWSER_SELECTED,
+    NOTICE_BROWSER_SELECTION_CLEARED,
     NOTICE_NO_BROWSER_LINKS,
     NOTICE_NO_MORE_LINKS,
     NOTICE_NO_SELECTION_LINKS,
@@ -24,6 +28,7 @@ from src.read_aloud_service import (
     PROMPT_CLICK_LINK,
     ReadAloudService,
     is_click_yes,
+    match_spoken_browser_scroll,
 )
 from src.screen_images import ScreenImage, UiaBackend
 from src.voice_listener import (
@@ -47,6 +52,7 @@ from src.window_assistant import (
 )
 from src.window_inspector import (
     BrowserLinksResult,
+    BrowserSelectResult,
     WindowControl,
     WindowImage,
     WindowInspector,
@@ -55,6 +61,7 @@ from src.window_inspector import (
     friendly_app_name,
     is_browser_process,
     is_valid_link_uri,
+    parse_browser_select_instruction,
     spatial_position,
     split_paragraphs,
 )
@@ -474,19 +481,23 @@ class TestWindowAssistant(unittest.TestCase):
     def test_describe_window_hybrid_and_hebrew_translation(self):
         model = mock.MagicMock()
         model.device = "cuda"
-        model.describe_raw.return_value = "The focused window is Microsoft Outlook. At the top is a text menu."
+        model.describe_raw.return_value = "Section 1: Microsoft Outlook top menu. Section 2: Inbox folder list."
         translated_calls = []
 
         def fake_translate(text, src, dst):
             translated_calls.append((text, src, dst))
-            return "החלון הפעיל הוא Outlook." if "Outlook" in text else "למעלה יש תפריט טקסט."
+            if "Outlook" in text:
+                return text.replace("Section", "סעיף").replace("Microsoft Outlook top menu.", "תפריט עליון של Outlook.")
+            return text.replace("Section", "סעיף").replace("Inbox folder list.", "רשימת תיקיות דואר נכנס.")
 
         assistant = WindowAssistant(local_model_getter=lambda: model, translate=fake_translate)
         snap = self.sample_snapshot()
         en = assistant.describe_window(snap, language="en")
+        self.assertTrue(en.startswith("Section 1:"))
         self.assertIn("Microsoft Outlook", en)
         he = assistant.describe_window(snap, language="he")
-        self.assertEqual(he, "החלון הפעיל הוא Outlook. למעלה יש תפריט טקסט.")
+        self.assertIn("סעיף 1:", he)
+        self.assertIn("סעיף 2:", he)
         self.assertEqual(len(translated_calls), 2)
 
     def test_describe_window_falls_back_to_uia_without_vision_model(self):
@@ -1759,6 +1770,1415 @@ class TestBrowserLinkNavigator(unittest.TestCase):
         svc_sel.on_skip_backward_pressed()
         svc_sel.on_skip_forward_pressed()
         self.assertEqual(nav_events_sel, [])
+
+    def test_windows_terminal_termcontrol_is_not_read_as_unselectable_label_and_exposes_text(self):
+        # Windows Terminal TermControl is UIA_TEXT (50020) with Name='Windows PowerShell' and
+        # TextPattern holding the real terminal screen text.
+        class FakeTermRange:
+            def __init__(self, txt):
+                self._txt = txt
+
+            def GetText(self, n):
+                return self._txt[:n] if n and n > 0 else self._txt
+
+        class FakeArr:
+            def __init__(self, items):
+                self._items = items
+                self.Length = len(items)
+
+            def GetElement(self, i):
+                return self._items[i]
+
+        class FakeTermTextPattern:
+            def __init__(self, visible_txt):
+                self.DocumentRange = FakeTermRange("old scrollback\n" + visible_txt)
+                self._vis = visible_txt
+
+            def GetVisibleRanges(self):
+                return FakeArr([FakeTermRange(self._vis)])
+
+        win = El(50032, "Windows PowerShell", (0, 0, 1200, 800), hwnd=990)
+        term = El(
+            50020,
+            "Windows PowerShell",
+            (10, 40, 1190, 790),
+            hwnd=990,
+            parent=win,
+            patterns={10014: FakeTermTextPattern("PS C:\\Users\\dev> Get-Service\nStatus   Name\nRunning  AudioSrv")},
+        )
+        win.children = [term]
+
+        uia = FakeUia(term, win)
+        uia.ElementFromPoint = lambda pt: term
+        backend = UiaBackend(client=uia, module=FakeUiaModule)
+        # 1) unselectable_text_at MUST return None (never read 'Windows PowerShell'!)
+        self.assertIsNone(backend.unselectable_text_at(200, 200, cursor_is_ibeam=False))
+
+        # 2) WindowInspector MUST read the actual visible terminal text, not 'Windows PowerShell'
+        insp = WindowInspector(
+            backend=backend,
+            foreground_info=lambda: (990, "CASCADIA_HOSTING_WINDOW_CLASS", "Windows PowerShell", "WindowsTerminal.exe"),
+            window_rect_of=lambda h: (0, 0, 1200, 800),
+            monitors=lambda: [(0, 0, 1920, 1080)],
+        )
+        snap = insp.inspect_focused(include_screenshot=False)
+        self.assertIsNotNone(snap)
+        self.assertTrue(any("Get-Service" in p for p in snap.paragraphs))
+        self.assertFalse(snap.paragraphs == ["Windows PowerShell"])
+
+    def test_browser_voice_scroll_english_and_hebrew(self):
+        # Unit checks on parser
+        self.assertEqual(match_spoken_browser_scroll("scroll down"), ("down", "normal"))
+        self.assertEqual(match_spoken_browser_scroll("scroll up a little"), ("up", "small"))
+        self.assertEqual(match_spoken_browser_scroll("scroll left"), ("left", "normal"))
+        self.assertEqual(match_spoken_browser_scroll("scroll right a lot"), ("right", "large"))
+        self.assertEqual(match_spoken_browser_scroll("גלול למטה"), ("down", "normal"))
+        self.assertEqual(match_spoken_browser_scroll("גלול למעלה קצת"), ("up", "small"))
+        self.assertEqual(match_spoken_browser_scroll("גלול שמאלה"), ("left", "normal"))
+        self.assertEqual(match_spoken_browser_scroll("גלול ימינה הרבה"), ("right", "large"))
+        self.assertEqual(match_spoken_browser_scroll("לראש העמוד"), ("top", "normal"))
+        self.assertEqual(match_spoken_browser_scroll("לתחתית העמוד"), ("bottom", "normal"))
+        self.assertIsNone(match_spoken_browser_scroll("read the first paragraph"))
+
+        # End-to-end in Ctrl+Alt+L when a browser is focused
+        scroll_events = []
+        browser_snap = WindowSnapshot(
+            hwnd=991,
+            process_name="chrome.exe",
+            app_name="Google Chrome",
+            title="Article - Google Chrome",
+            rect=(0, 0, 1200, 900),
+            regions=[WindowRegion(kind="document", position="center", name="Article", rect=(0, 120, 1200, 900))],
+            paragraphs=["Paragraph one."],
+        )
+        replies = [
+            ListenResult("speech", text="scroll down", language="en"),
+            ListenResult("speech", text="scroll up", language="en"),
+            ListenResult("speech", text="scroll left", language="en"),
+            ListenResult("speech", text="scroll right", language="en"),
+            ListenResult("speech", text="גלול למטה", language="he"),
+            ListenResult("speech", text="גלול למעלה", language="he"),
+            ListenResult("speech", text="גלול שמאלה", language="he"),
+            ListenResult("speech", text="גלול ימינה", language="he"),
+            ListenResult("stopped"),
+        ]
+        listener = mock.MagicMock()
+        listener.is_available.return_value = True
+        listener.listen_once.side_effect = lambda stop_event, **kw: replies.pop(0) if replies else ListenResult("stopped")
+        engine = mock.MagicMock()
+        engine.is_speaking.return_value = False
+        engine.is_paused.return_value = False
+        engine.has_hebrew_voice.return_value = True
+        inspector = mock.MagicMock()
+        inspector.inspect_focused.return_value = browser_snap
+        svc = ReadAloudService(
+            engine=engine,
+            capturer=mock.MagicMock(),
+            hotkey_mgr=mock.MagicMock(),
+            feedback_beeps=False,
+            keyboard_language_fn=lambda: "en",
+            window_inspector=inspector,
+            window_assistant=WindowAssistant(local_model_getter=lambda: None),
+            voice_listener=listener,
+            browser_scroll_fn=lambda hwnd, d, amt, rect: scroll_events.append((hwnd, d, amt, rect)) or True,
+        )
+        svc.on_voice_listen_pressed()
+        svc._listen_thread.join(timeout=3.0)
+        self.assertEqual(
+            [(h, d) for h, d, _, _ in scroll_events],
+            [
+                (991, "down"), (991, "up"), (991, "left"), (991, "right"),
+                (991, "down"), (991, "up"), (991, "left"), (991, "right"),
+            ],
+        )
+        self.assertEqual(scroll_events[0][3], (0, 120, 1200, 900))
+        self.assertIn(mock.call(NOTICE_BROWSER_SCROLL["down"]["en"]), engine.say_notice.call_args_list)
+        self.assertIn(mock.call(NOTICE_BROWSER_SCROLL["left"]["he"]), engine.say_notice.call_args_list)
+
+        # Non-browser window (Notepad) ALSO supports context-aware voice scrolling!
+        scroll_np = []
+        np_snap = WindowSnapshot(
+            hwnd=992, process_name="notepad.exe", app_name="Notepad", title="a.txt",
+            rect=(0, 0, 1000, 700), paragraphs=["Hi."],
+        )
+        replies_np = [ListenResult("speech", text="scroll down", language="en"), ListenResult("stopped")]
+        listener_np = mock.MagicMock()
+        listener_np.is_available.return_value = True
+        listener_np.listen_once.side_effect = lambda stop_event, **kw: replies_np.pop(0) if replies_np else ListenResult("stopped")
+        inspector_np = mock.MagicMock()
+        inspector_np.inspect_focused.return_value = np_snap
+        inspector_np.scrollable_context_rect.return_value = ((50, 80, 950, 680), True)
+        svc_np = ReadAloudService(
+            engine=mock.MagicMock(is_speaking=mock.MagicMock(return_value=False), is_paused=mock.MagicMock(return_value=False)),
+            capturer=mock.MagicMock(),
+            hotkey_mgr=mock.MagicMock(),
+            feedback_beeps=False,
+            keyboard_language_fn=lambda: "en",
+            window_inspector=inspector_np,
+            window_assistant=WindowAssistant(local_model_getter=lambda: None),
+            voice_listener=listener_np,
+            browser_scroll_fn=lambda hwnd, d, amt, rect: scroll_np.append((hwnd, d, rect)) or True,
+        )
+        svc_np.on_voice_listen_pressed()
+        svc_np._listen_thread.join(timeout=3.0)
+        self.assertEqual(scroll_np, [(992, "down", (50, 80, 950, 680))])
+
+    def test_parse_and_select_browser_text_english_and_hebrew(self):
+        # 1) Parser unit tests (English & Hebrew)
+        self.assertEqual(parse_browser_select_instruction("select the text in the main window"), {"mode": "main"})
+        self.assertEqual(parse_browser_select_instruction("בחר את הטקסט בחלון הראשי"), {"mode": "main"})
+        self.assertEqual(parse_browser_select_instruction("סמן את התוכן המרכזי"), {"mode": "main"})
+        self.assertEqual(parse_browser_select_instruction("select all"), {"mode": "all"})
+        self.assertEqual(parse_browser_select_instruction("בחר הכל"), {"mode": "all"})
+        self.assertEqual(parse_browser_select_instruction("select the first paragraph"), {"mode": "paragraph", "start": 1, "end": 1})
+        self.assertEqual(parse_browser_select_instruction("בחר את הפסקה הראשונה"), {"mode": "paragraph", "start": 1, "end": 1})
+        self.assertEqual(parse_browser_select_instruction("סמן את הפיסקה השנייה"), {"mode": "paragraph", "start": 2, "end": 2})
+        self.assertEqual(parse_browser_select_instruction("select paragraphs 1 to 2"), {"mode": "paragraph", "start": 1, "end": 2})
+        self.assertEqual(parse_browser_select_instruction("select the last paragraph"), {"mode": "paragraph", "last_n": 1})
+        self.assertEqual(parse_browser_select_instruction("select the second sentence"), {"mode": "sentence", "start": 2, "end": 2})
+        self.assertEqual(parse_browser_select_instruction("בחר את המשפט הראשון"), {"mode": "sentence", "start": 1, "end": 1})
+        self.assertEqual(parse_browser_select_instruction("select the paragraph about security"), {"mode": "about", "unit": "paragraph", "query": "security"})
+        self.assertEqual(parse_browser_select_instruction("clear selection"), {"mode": "clear"})
+        self.assertEqual(parse_browser_select_instruction("בטל בחירה"), {"mode": "clear"})
+        # Normal reading questions must NOT parse as selection instructions
+        self.assertIsNone(parse_browser_select_instruction("read the first paragraph"))
+        self.assertIsNone(parse_browser_select_instruction("תקריא את הפסקה הראשונה"))
+
+        # 2) WindowInspector.select_browser_text with UIA TextPattern + <main> landmark
+        selected_slices = []
+
+        class SelectableRange:
+            def __init__(self, full_text, start, end):
+                self._full = full_text
+                self.start = start
+                self.end = end
+
+            def GetText(self, n):
+                s = self._full[self.start:self.end]
+                return s[:n] if n and n > 0 else s
+
+            def Clone(self):
+                return SelectableRange(self._full, self.start, self.end)
+
+            def MoveEndpointByRange(self, endpoint, other, target_endpoint):
+                pos = other.start if target_endpoint == 0 else other.end
+                if endpoint == 0:
+                    self.start = pos
+                else:
+                    self.end = pos
+
+            def FindText(self, query, backward, ignore_case):
+                sub = self._full[self.start:self.end]
+                hay = sub.lower() if ignore_case else sub
+                q = query.lower() if ignore_case else query
+                idx = hay.rfind(q) if backward else hay.find(q)
+                if idx < 0:
+                    return None
+                return SelectableRange(self._full, self.start + idx, self.start + idx + len(query))
+
+            def Select(self):
+                selected_slices.append(self._full[self.start:self.end])
+
+            def ScrollIntoView(self, align_top):
+                pass
+
+        full_doc_text = (
+            "Top Nav Home About\n\n"
+            "First main paragraph introduces the system. Second sentence explains goals.\n\n"
+            "Second main paragraph covers security and encryption details.\n\n"
+            "Footer copyright notice"
+        )
+        main_start = full_doc_text.index("First main paragraph")
+        main_end = full_doc_text.index("\n\nFooter")
+
+        class FakeArr:
+            def __init__(self, items):
+                self._items = items
+                self.Length = len(items)
+
+            def GetElement(self, i):
+                return self._items[i]
+
+        main_el = El(50026, "Main", (50, 120, 1100, 750))
+
+        class SelectableTP:
+            def __init__(self):
+                self.DocumentRange = SelectableRange(full_doc_text, 0, len(full_doc_text))
+
+            def RangeFromChild(self, el):
+                if el is main_el:
+                    return SelectableRange(full_doc_text, main_start, main_end)
+                return None
+
+        win = El(50032, "Guide - Google Chrome", (0, 0, 1200, 900), hwnd=993)
+        doc = El(50030, "Guide", (0, 100, 1200, 900), hwnd=993, parent=win, patterns={10014: SelectableTP()})
+        doc.children = [main_el]
+        win.children = [doc]
+
+        def doc_findall(scope, cond):
+            if cond == 80002 or cond == (30157, 80002):
+                return FakeArr([main_el])
+            return FakeArr([])
+
+        doc.FindAll = doc_findall
+        uia = FakeUia(doc, win)
+        insp = WindowInspector(
+            backend=UiaBackend(client=uia, module=FakeUiaModule),
+            foreground_info=lambda: (993, "Chrome_WidgetWin_1", "Guide - Google Chrome", "chrome.exe"),
+            window_rect_of=lambda h: (0, 0, 1200, 900),
+        )
+
+        # Select text in main window -> selects ONLY main landmark (not nav/footer!)
+        r_main = insp.select_browser_text(993, "select the text in the main window")
+        self.assertTrue(r_main.ok)
+        self.assertIn("First main paragraph", selected_slices[-1])
+        self.assertNotIn("Top Nav", selected_slices[-1])
+        self.assertNotIn("Footer", selected_slices[-1])
+
+        # Select first paragraph in Hebrew
+        r_p1 = insp.select_browser_text(993, "בחר את הפסקה הראשונה")
+        self.assertTrue(r_p1.ok)
+        self.assertEqual(selected_slices[-1], "First main paragraph introduces the system. Second sentence explains goals.")
+
+        # Select paragraph about security
+        r_sec = insp.select_browser_text(993, "select the paragraph about security")
+        self.assertTrue(r_sec.ok)
+        self.assertEqual(selected_slices[-1], "Second main paragraph covers security and encryption details.")
+
+        # Clear selection
+        r_clr = insp.select_browser_text(993, "בטל בחירה")
+        self.assertTrue(r_clr.ok)
+        self.assertEqual(r_clr.reason, "cleared")
+        self.assertEqual(selected_slices[-1], "")
+
+        # 3) End-to-end in Ctrl+Alt+L for browser selection (EN + HE)
+        sel_calls = []
+        browser_snap = WindowSnapshot(
+            hwnd=993, process_name="chrome.exe", app_name="Google Chrome",
+            title="Guide - Google Chrome", paragraphs=["First main paragraph."],
+        )
+        replies = [
+            ListenResult("speech", text="select the first paragraph", language="en"),
+            ListenResult("speech", text="בחר את הטקסט בחלון הראשי", language="he"),
+            ListenResult("speech", text="clear selection", language="en"),
+            ListenResult("stopped"),
+        ]
+        listener = mock.MagicMock()
+        listener.is_available.return_value = True
+        listener.listen_once.side_effect = lambda stop_event, **kw: replies.pop(0) if replies else ListenResult("stopped")
+        engine = mock.MagicMock()
+        engine.is_speaking.return_value = False
+        engine.is_paused.return_value = False
+        engine.has_hebrew_voice.return_value = True
+        insp_mock = mock.MagicMock()
+        insp_mock.inspect_focused.return_value = browser_snap
+
+        def fake_select(hwnd, instr):
+            sel_calls.append((hwnd, instr))
+            if "clear" in instr:
+                return BrowserSelectResult(ok=True, selected_text="", reason="cleared")
+            return BrowserSelectResult(ok=True, selected_text="First main paragraph.", reason="ok")
+
+        svc = ReadAloudService(
+            engine=engine,
+            capturer=mock.MagicMock(),
+            hotkey_mgr=mock.MagicMock(),
+            feedback_beeps=False,
+            keyboard_language_fn=lambda: "en",
+            window_inspector=insp_mock,
+            window_assistant=WindowAssistant(local_model_getter=lambda: None),
+            voice_listener=listener,
+            browser_select_fn=fake_select,
+        )
+        svc.on_voice_listen_pressed()
+        svc._listen_thread.join(timeout=3.0)
+        self.assertEqual(
+            sel_calls,
+            [
+                (993, "select the first paragraph"),
+                (993, "בחר את הטקסט בחלון הראשי"),
+                (993, "clear selection"),
+            ],
+        )
+        self.assertIn(mock.call(NOTICE_BROWSER_SELECTED["en"]), engine.say_notice.call_args_list)
+        self.assertIn(mock.call(NOTICE_BROWSER_SELECTED["he"]), engine.say_notice.call_args_list)
+        self.assertIn(mock.call(NOTICE_BROWSER_SELECTION_CLEARED["en"]), engine.say_notice.call_args_list)
+
+
+class TestVerbalSectionsPlaybackAndDictation(unittest.TestCase):
+    """Comprehensive tests for numbered Ctrl+Alt+D sections, section follow-up commands,
+    verbal playback controls, context-aware inner-frame scrolling, form editable navigation,
+    explicit write/stop-writing dictation, low-confidence word guesses, command-vs-text
+    disambiguation, and editable translate/spelling/improve-wording commands."""
+
+    def _rich_snapshot(self):
+        img1 = WindowImage(
+            index=1,
+            name="Architecture diagram",
+            position="right",
+            rect=(820, 260, 1200, 560),
+            screen_image=ScreenImage("Architecture diagram", (820, 260, 1200, 560), hwnd=1100),
+        )
+        img2 = WindowImage(
+            index=2,
+            name="Team photo",
+            position="right",
+            rect=(820, 580, 1200, 780),
+            screen_image=ScreenImage("Team photo", (820, 580, 1200, 780), hwnd=1100),
+        )
+        return WindowSnapshot(
+            hwnd=1100,
+            process_name="chrome.exe",
+            app_name="Google Chrome",
+            title="Portal - Google Chrome",
+            rect=(0, 0, 1400, 900),
+            regions=[
+                WindowRegion(kind="tree", position="left", name="Sidebar", items=["Home", "Reports", "Settings"], selected="Reports", rect=(0, 80, 260, 900)),
+                WindowRegion(kind="document", position="center", name="Article", rect=(260, 80, 1380, 900)),
+            ],
+            paragraphs=[
+                "Quarterly revenue grew twenty percent year over year.",
+                "Engineering delivered the offline voice engine ahead of schedule.",
+            ],
+            images=[img1, img2],
+            controls=[
+                WindowControl(kind="input", name="Full Name", position="center", rect=(300, 420, 600, 455)),
+                WindowControl(kind="input", name="Email", position="center", rect=(300, 470, 600, 505)),
+                WindowControl(kind="button", name="Submit", position="center", rect=(300, 520, 400, 555)),
+            ],
+        )
+
+    def test_numbered_sections_overview_and_section_commands(self):
+        from src.window_assistant import parse_section_command
+
+        # Parser checks (English & Hebrew, image/photo/diagram synonyms, explicit language override)
+        self.assertEqual(parse_section_command("read section 1"), {"action": "read", "section": 1})
+        self.assertEqual(parse_section_command("תקריא סעיף 2"), {"action": "read", "section": 2})
+        self.assertEqual(parse_section_command("translate section 2"), {"action": "translate", "section": 2, "target_lang": None})
+        self.assertEqual(parse_section_command("translate to hebrew section 2"), {"action": "translate", "section": 2, "target_lang": "he"})
+        self.assertEqual(parse_section_command("translate to english section 2"), {"action": "translate", "section": 2, "target_lang": "en"})
+        self.assertEqual(parse_section_command("תרגם לעברית סעיף 2"), {"action": "translate", "section": 2, "target_lang": "he"})
+        self.assertEqual(parse_section_command("summarize section 2"), {"action": "summarize", "section": 2})
+        self.assertEqual(parse_section_command("סכם סעיף 2"), {"action": "summarize", "section": 2})
+        self.assertEqual(parse_section_command("describe the images in section 2"), {"action": "describe_images", "section": 2})
+        self.assertEqual(parse_section_command("describe the photos in section 2"), {"action": "describe_images", "section": 2})
+        self.assertEqual(parse_section_command("describe the diagrams in section 2"), {"action": "describe_images", "section": 2})
+        self.assertEqual(parse_section_command("תאר את התרשימים בסעיף 2"), {"action": "describe_images", "section": 2})
+        self.assertEqual(parse_section_command("focus section 2"), {"action": "focus", "section": 2})
+        self.assertEqual(parse_section_command("התמקד בסעיף 2"), {"action": "focus", "section": 2})
+        self.assertEqual(
+            parse_section_command("get into the first editable area in section 2"),
+            {"action": "edit_in_section", "section": 2, "field_index": 1},
+        )
+        self.assertEqual(
+            parse_section_command("עבור לשדה העריכה השני בסעיף 2"),
+            {"action": "edit_in_section", "section": 2, "field_index": 2},
+        )
+
+        # Ctrl+Alt+D numbered overview starts with "Section 1:" and remembers sections
+        describer = mock.MagicMock()
+        describer.describe.side_effect = [
+            DescriptionResult("Diagram showing microservices.", "local"),
+            DescriptionResult("Photo of the engineering team.", "local"),
+        ]
+        translated_calls = []
+
+        def fake_translate(text, src, dst):
+            translated_calls.append((src, dst))
+            return f"[{dst}] {text}"
+
+        assistant = WindowAssistant(
+            local_model_getter=lambda: None,
+            translate=fake_translate,
+            image_describer=describer,
+            screen_capture=lambda simg: png_bytes(200, 150),
+        )
+        snap = self._rich_snapshot()
+        overview = assistant.describe_window(snap, language="en")
+        self.assertTrue(overview.startswith("Section 1:"))
+        self.assertIn("Section 2:", overview)
+
+        # Read section 1 (sidebar items) and section 2 (article text)
+        t1, ok1 = assistant.read_section(snap, 1, language="en")
+        self.assertTrue(ok1)
+        self.assertIn("Reports", t1)
+        t2, ok2 = assistant.read_section(snap, 2, language="en")
+        self.assertTrue(ok2)
+        self.assertIn("Quarterly revenue", t2)
+
+        # Translate to Hebrew explicitly (even if keyboard were English)
+        tr_he, ok_tr = assistant.translate_section(snap, 2, target_lang="he", notice_lang="en")
+        self.assertTrue(ok_tr)
+        self.assertTrue(tr_he.startswith("[he]"))
+        self.assertEqual(translated_calls[-1], ("en", "he"))
+
+        # Summarize section 2 (more detailed than high-level overview)
+        summ, ok_s = assistant.summarize_section(snap, 2, language="en")
+        self.assertTrue(ok_s)
+        self.assertIn("Quarterly revenue", summ)
+
+        # Describe BOTH images in section 2
+        imgs_desc, ok_i = assistant.describe_section_images(snap, 2, language="en")
+        self.assertTrue(ok_i)
+        self.assertIn("Image 1:", imgs_desc)
+        self.assertIn("Image 2:", imgs_desc)
+        self.assertIn("microservices", imgs_desc)
+        self.assertIn("engineering team", imgs_desc)
+
+    def test_unclear_command_guesses_and_waits_for_confirmation_before_executing(self):
+        snap = self._rich_snapshot()
+        assistant = WindowAssistant(local_model_getter=lambda: None)
+        assistant.describe_window(snap, language="en")
+
+        # "read 2" lacks "section" -> WindowAssistant guesses "read section 2" and asks first!
+        spoken = []
+        engine = mock.MagicMock()
+        engine.is_speaking.return_value = False
+        engine.is_paused.return_value = False
+        engine.has_hebrew_voice.return_value = True
+        engine.is_hebrew.return_value = False
+        engine.speak.side_effect = lambda t, **kw: spoken.append(t)
+
+        # Test 1: User says "no" -> guess is NOT executed!
+        replies_no = [
+            ListenResult("speech", text="read 2", language="en"),
+            ListenResult("speech", text="no", language="en"),
+            ListenResult("stopped"),
+        ]
+        listener = mock.MagicMock()
+        listener.is_available.return_value = True
+        listener.listen_once.side_effect = lambda stop_ev, **kw: replies_no.pop(0) if replies_no else ListenResult("stopped")
+        inspector = mock.MagicMock()
+        inspector.inspect_focused.return_value = snap
+        svc = ReadAloudService(
+            engine=engine, capturer=mock.MagicMock(), hotkey_mgr=mock.MagicMock(),
+            feedback_beeps=False, keyboard_language_fn=lambda: "en",
+            window_inspector=inspector, window_assistant=assistant, voice_listener=listener,
+        )
+        svc.on_voice_listen_pressed()
+        svc._listen_thread.join(timeout=3.0)
+        self.assertTrue(any("did you mean to read section 2" in s.lower() for s in spoken))
+        self.assertFalse(any("Quarterly revenue" in s for s in spoken))
+
+        # Test 2: User says "yes" -> guess IS executed!
+        spoken.clear()
+        replies_yes = [
+            ListenResult("speech", text="read 2", language="en"),
+            ListenResult("speech", text="yes", language="en"),
+            ListenResult("stopped"),
+        ]
+        listener.listen_once.side_effect = lambda stop_ev, **kw: replies_yes.pop(0) if replies_yes else ListenResult("stopped")
+        svc.on_voice_listen_pressed()
+        svc._listen_thread.join(timeout=3.0)
+        self.assertTrue(any("Quarterly revenue" in s for s in spoken))
+
+    def test_verbal_describe_window_and_playback_commands_while_reading(self):
+        from src.read_aloud_service import match_spoken_describe_window, match_spoken_playback_nav
+        from src.text_model import TextDocument
+
+        self.assertTrue(match_spoken_describe_window("describe the focused window"))
+        self.assertTrue(match_spoken_describe_window("תאר את החלון שבפוקוס"))
+        self.assertTrue(match_spoken_describe_window("תאר את החלון שבפוסט"))
+        self.assertEqual(match_spoken_playback_nav("forward"), ("forward", 1))
+        self.assertEqual(match_spoken_playback_nav("forward forward forward"), ("forward", 3))
+        self.assertEqual(match_spoken_playback_nav("קדימה קדימה"), ("forward", 2))
+        self.assertEqual(match_spoken_playback_nav("backword"), ("backward", 1))
+        self.assertEqual(match_spoken_playback_nav("אחורה אחורה אחורה"), ("backward", 3))
+        self.assertEqual(match_spoken_playback_nav("faster"), ("faster", 1))
+        self.assertEqual(match_spoken_playback_nav("מהר יותר"), ("faster", 1))
+        self.assertEqual(match_spoken_playback_nav("slover"), ("slower", 1))
+        self.assertEqual(match_spoken_playback_nav("לאט יותר"), ("slower", 1))
+
+        snap = self._rich_snapshot()
+        engine = mock.MagicMock()
+        speaking_flag = [False]
+        engine.is_speaking.side_effect = lambda: speaking_flag[0]
+        engine.is_paused.return_value = False
+        engine.has_hebrew_voice.return_value = True
+        engine.is_hebrew.return_value = False
+        rate_box = [0]
+        engine.get_rate.side_effect = lambda: rate_box[0]
+        engine.set_rate.side_effect = lambda r: rate_box.__setitem__(0, r)
+        engine.get_current_word_index.return_value = 4
+
+        replies = [
+            ListenResult("speech", text="forward forward forward", language="en"),
+            ListenResult("speech", text="אחורה אחורה", language="he"),
+            ListenResult("speech", text="faster", language="en"),
+            ListenResult("speech", text="לאט יותר", language="he"),
+            ListenResult("speech", text="describe the focused window", language="en"),
+            ListenResult("stopped"),
+        ]
+        listener = mock.MagicMock()
+        listener.is_available.return_value = True
+
+        def fake_listen(stop_ev, **kw):
+            # Simulate active reading while the playback commands arrive, then idle for describe
+            nxt = replies.pop(0) if replies else ListenResult("stopped")
+            speaking_flag[0] = nxt.text not in ("describe the focused window", "")
+            return nxt
+
+        listener.listen_once.side_effect = fake_listen
+        inspector = mock.MagicMock()
+        inspector.inspect_focused.return_value = snap
+        browser_nav = []
+        svc = ReadAloudService(
+            engine=engine, capturer=mock.MagicMock(), hotkey_mgr=mock.MagicMock(),
+            feedback_beeps=False, keyboard_language_fn=lambda: "en",
+            window_inspector=inspector, window_assistant=WindowAssistant(local_model_getter=lambda: None),
+            voice_listener=listener,
+            browser_nav_fn=lambda h, d: browser_nav.append((h, d)) or True,
+            doc_clear_delay=0.0,
+        )
+        svc._current_doc = TextDocument("one two three four five six seven eight nine ten")
+        svc.on_voice_listen_pressed()
+        svc._listen_thread.join(timeout=3.0)
+
+        # Word navigation ran (+3 -> word 7, -2 -> word 2), NEVER browser back/forward while reading!
+        self.assertEqual(browser_nav, [])
+        seek_indices = [c.args[1] for c in engine.seek_and_play.call_args_list]
+        self.assertIn(7, seek_indices)  # 4 + 3 = 7
+        self.assertIn(2, seek_indices)  # 4 - 2 = 2
+        # Speed went +1 then -1 -> ended back at 0
+        self.assertEqual([c.args[0] for c in engine.set_rate.call_args_list], [1, 0])
+        # "describe the focused window" spoke a Section 1 overview
+        spoken_texts = [c.args[0] for c in engine.speak.call_args_list]
+        self.assertTrue(any(s.startswith("Section 1:") for s in spoken_texts))
+
+    def test_focus_section_inner_frame_scroll_and_next_to_edit(self):
+        from src.window_inspector import EditFocusContext
+
+        # 1) scrollable_context_rect picks an inner scrollable frame around keyboard focus!
+        class FakeScrollPat:
+            CurrentVerticallyScrollable = True
+            CurrentHorizontallyScrollable = False
+
+        win = El(50032, "App", (0, 0, 1400, 900), hwnd=1200)
+        inner_frame = El(50033, "Inner Frame", (300, 150, 900, 750), hwnd=1200, parent=win, patterns={10004: FakeScrollPat()})
+        focused_child = El(50020, "Paragraph", (320, 200, 880, 240), hwnd=1200, parent=inner_frame)
+        inner_frame.children = [focused_child]
+        win.children = [inner_frame]
+        insp_real = WindowInspector(
+            backend=UiaBackend(client=FakeUia(focused_child, win), module=FakeUiaModule),
+            foreground_info=lambda: (1200, "Chrome_WidgetWin_1", "App", "chrome.exe"),
+            window_rect_of=lambda h: (0, 0, 1400, 900),
+        )
+        s_rect, is_inner = insp_real.scrollable_context_rect(1200)
+        self.assertTrue(is_inner)
+        self.assertEqual(s_rect, (300, 150, 900, 750))
+
+        # 2) End-to-end: focus section 2, scroll down, next to edit / הבא לערוך, edit in section 2
+        snap = self._rich_snapshot()
+        focused_sections = []
+        scrolled = []
+        edit_jumps = []
+        inspector = mock.MagicMock()
+        inspector.inspect_focused.return_value = snap
+        inspector.focus_section.side_effect = lambda h, sec: focused_sections.append((h, sec.index)) or True
+        inspector.scrollable_context_rect.return_value = ((300, 150, 900, 750), True)
+        inspector.focus_next_editable.side_effect = [
+            EditFocusContext(hwnd=1100, is_editable=True, control_name="Full Name", index=1, total=2),
+            EditFocusContext(hwnd=1100, is_editable=True, control_name="Email", current_value="a@b.com", index=2, total=2),
+            EditFocusContext(hwnd=1100, is_editable=True, control_name="Full Name", index=1, total=2),
+        ]
+        replies = [
+            ListenResult("speech", text="focus section 2", language="en"),
+            ListenResult("speech", text="scroll down", language="en"),
+            ListenResult("speech", text="next to edit", language="en"),
+            ListenResult("speech", text="הבא לערוך", language="he"),
+            ListenResult("speech", text="get into the first editable area in section 2", language="en"),
+            ListenResult("stopped"),
+        ]
+        listener = mock.MagicMock()
+        listener.is_available.return_value = True
+        listener.listen_once.side_effect = lambda stop_ev, **kw: replies.pop(0) if replies else ListenResult("stopped")
+        engine = mock.MagicMock()
+        engine.is_speaking.return_value = False
+        engine.is_paused.return_value = False
+        engine.has_hebrew_voice.return_value = True
+        svc = ReadAloudService(
+            engine=engine, capturer=mock.MagicMock(), hotkey_mgr=mock.MagicMock(),
+            feedback_beeps=False, keyboard_language_fn=lambda: "en",
+            window_inspector=inspector, window_assistant=WindowAssistant(local_model_getter=lambda: None),
+            voice_listener=listener,
+            browser_scroll_fn=lambda h, d, amt, r: scrolled.append((h, d, r)) or True,
+        )
+        svc.on_voice_listen_pressed()
+        svc._listen_thread.join(timeout=3.0)
+
+        self.assertEqual(focused_sections, [(1100, 2)])
+        self.assertEqual(scrolled, [(1100, "down", (300, 150, 900, 750))])
+        notices = [c.args[0] for c in engine.say_notice.call_args_list]
+        self.assertTrue(any("Full Name" in n for n in notices))
+        self.assertTrue(any("Email" in n and "a@b.com" in n for n in notices))
+        self.assertTrue(any("Section 2" in n and "Full Name" in n for n in notices))
+
+    def test_explicit_dictation_mode_lang_switch_word_guesses_and_cmd_disambiguation(self):
+        from src.read_aloud_service import (
+            NOTICE_STOPPED_WRITING,
+            NOTICE_WRITING_ENGLISH,
+            NOTICE_WRITING_HEBREW,
+            PROMPT_CMD_OR_WRITE,
+        )
+        from src.window_inspector import EditFocusContext
+
+        snap = self._rich_snapshot()
+        inserted = []
+        capturer = mock.MagicMock()
+        capturer.insert_text.side_effect = lambda t: inserted.append(t) or True
+        inspector = mock.MagicMock()
+        inspector.inspect_focused.return_value = snap
+        inspector.focused_edit_context.return_value = EditFocusContext(hwnd=1100, is_editable=True, control_name="Notes")
+
+        model = mock.MagicMock()
+        model.chat_text.return_value = "their\nthere"
+        assistant = WindowAssistant(local_model_getter=lambda: model)
+
+        replies = [
+            ListenResult("speech", text="write in hebrew", language="en"),            # switches to HE, NOT typed
+            ListenResult("speech", text="שלום עולם", language="he"),                  # dictated!
+            ListenResult("speech", text="write in english", language="en"),           # switches to EN, NOT typed
+            ListenResult("speech", text="thair", language="en", low_confidence=True), # triggers 3-option guess!
+            ListenResult("speech", text="2", language="en"),                          # picks option 2 ("their")
+            ListenResult("speech", text="scroll down", language="en"),                # ambiguous while writing -> asks!
+            ListenResult("speech", text="write", language="en"),                      # user chooses "write" -> types it!
+            ListenResult("speech", text="stop writing", language="en"),               # exits writing, STAYS listening!
+            ListenResult("speech", text="read section 1", language="en"),             # works as command while still listening!
+            ListenResult("stopped"),
+        ]
+        listener = mock.MagicMock()
+        listener.is_available.return_value = True
+        listener.listen_once.side_effect = lambda stop_ev, **kw: replies.pop(0) if replies else ListenResult("stopped")
+        engine = mock.MagicMock()
+        engine.is_speaking.return_value = False
+        engine.is_paused.return_value = False
+        engine.has_hebrew_voice.return_value = True
+        engine.is_hebrew.return_value = False
+
+        svc = ReadAloudService(
+            engine=engine, capturer=capturer, hotkey_mgr=mock.MagicMock(),
+            feedback_beeps=False, keyboard_language_fn=lambda: "en",
+            window_inspector=inspector, window_assistant=assistant, voice_listener=listener,
+        )
+        svc.on_voice_listen_pressed()
+        svc._listen_thread.join(timeout=3.0)
+
+        # Commands "write in hebrew", "write in english", "stop writing" were NEVER typed!
+        # Smart spacing: first write has no leading space; subsequent writes prepend a single space!
+        self.assertEqual(inserted, ["שלום עולם", " their", " scroll down"])
+        notices = [c.args[0] for c in engine.say_notice.call_args_list]
+        self.assertIn(NOTICE_WRITING_HEBREW["en"], notices)
+        self.assertIn(NOTICE_WRITING_ENGLISH["en"], notices)
+        self.assertIn(PROMPT_CMD_OR_WRITE["en"], notices)
+        self.assertIn(NOTICE_STOPPED_WRITING["en"], notices)
+        # After "stop writing", "read section 1" ran cleanly while still in listening mode!
+        spoken = [c.args[0] for c in engine.speak.call_args_list]
+        self.assertTrue(any("Reports" in s for s in spoken))
+
+    def test_editable_translate_confirm_spelling_correction_and_improve_wording(self):
+        from src.read_aloud_service import (
+            NOTICE_KEPT_ORIGINAL,
+            NOTICE_REPLACED,
+            PROMPT_REPLACE_IMPROVED,
+            PROMPT_REPLACE_SPELLING,
+            PROMPT_REPLACE_TRANSLATION,
+        )
+        from src.window_inspector import EditFocusContext
+
+        snap = self._rich_snapshot()
+        replaced = []
+        capturer = mock.MagicMock()
+        capturer.replace_selected_text.side_effect = lambda t: replaced.append(t) or True
+        capturer.has_speakable_content.side_effect = lambda t: bool(t and any(c.isalnum() for c in t))
+        inspector = mock.MagicMock()
+        inspector.inspect_focused.return_value = snap
+        inspector.focused_edit_context.side_effect = [
+            EditFocusContext(hwnd=1100, is_editable=True, has_selection=True, selected_text="שלוום עולמ"),
+            EditFocusContext(hwnd=1100, is_editable=True, has_selection=True, selected_text="this text is bad written"),
+            EditFocusContext(hwnd=1100, is_editable=True, has_selection=True, selected_text="Hello world"),
+        ]
+
+        llm_prompts = []
+        model = mock.MagicMock()
+
+        def fake_chat(prompt, **kw):
+            llm_prompts.append(prompt)
+            if "spelling" in prompt.lower():
+                return "שלום עולם"
+            return "This text is clearly written."
+
+        model.chat_text.side_effect = fake_chat
+        assistant = WindowAssistant(local_model_getter=lambda: model)
+
+        replies = [
+            ListenResult("speech", text="spelling correction", language="en"),  # Hebrew text even though keyboard is EN!
+            ListenResult("speech", text="yes", language="en"),                  # confirms spelling replacement!
+            ListenResult("speech", text="שפר ניסוח", language="he"),            # English text even though keyboard is EN!
+            ListenResult("speech", text="כן", language="he"),                   # confirms wording replacement!
+            ListenResult("speech", text="translate to hebrew", language="en"),  # translates + asks to replace!
+            ListenResult("speech", text="yes", language="en"),                  # confirms translation replacement!
+            ListenResult("stopped"),
+        ]
+        listener = mock.MagicMock()
+        listener.is_available.return_value = True
+        listener.listen_once.side_effect = lambda stop_ev, **kw: replies.pop(0) if replies else ListenResult("stopped")
+        engine = mock.MagicMock()
+        engine.is_speaking.return_value = False
+        engine.is_paused.return_value = False
+        engine.has_hebrew_voice.return_value = True
+        engine.is_hebrew.return_value = False
+
+        svc = ReadAloudService(
+            engine=engine, capturer=capturer, hotkey_mgr=mock.MagicMock(),
+            feedback_beeps=False, keyboard_language_fn=lambda: "en",
+            window_inspector=inspector, window_assistant=assistant, voice_listener=listener,
+        )
+        svc._translate_for_images = lambda txt, src, dst: "שלום עולם"
+        svc.on_voice_listen_pressed()
+        svc._listen_thread.join(timeout=3.0)
+
+        # Spelling used Hebrew (from selected text, ignoring EN keyboard!); Improve used English!
+        self.assertIn("Hebrew", llm_prompts[0])
+        self.assertIn("English", llm_prompts[1])
+        self.assertEqual(replaced, ["שלום עולם", "This text is clearly written.", "שלום עולם"])
+        notices = [c.args[0] for c in engine.say_notice.call_args_list]
+        self.assertIn(PROMPT_REPLACE_SPELLING["en"], notices)
+        self.assertIn(PROMPT_REPLACE_IMPROVED["he"], notices)
+        self.assertIn(PROMPT_REPLACE_TRANSLATION["en"], notices)
+        self.assertIn(NOTICE_REPLACED["en"], notices)
+
+    def test_selected_text_never_replaced_without_confirm_and_commands_identified(self):
+        """Regression test:
+        1) Saying 'Translate to Hebrew' (even in writing mode) translates EN->HE regardless of EN
+           keyboard, asks the 2-second replace confirmation, and NEVER replaces unless confirmed.
+        2) Saying 'read' / 'קרא' reads the selected text without modifying it.
+        3) Dictating new text while text is selected asks confirmation before overwriting selection.
+        4) Loose/unclear spoken commands while text is selected guess and ask confirmation first.
+        """
+        from src.read_aloud_service import (
+            NOTICE_KEPT_ORIGINAL,
+            NOTICE_REPLACED,
+            PROMPT_REPLACE_TRANSLATION,
+            guess_selected_text_cmd,
+            match_spoken_text_edit_cmd,
+        )
+        from src.window_inspector import EditFocusContext
+
+        self.assertEqual(match_spoken_text_edit_cmd("read"), {"cmd": "read_selection"})
+        self.assertEqual(match_spoken_text_edit_cmd("קרא את הטקסט המסומן"), {"cmd": "read_selection"})
+        self.assertEqual(match_spoken_text_edit_cmd("Translate"), {"cmd": "translate_selection", "target_lang": None})
+        self.assertEqual(match_spoken_text_edit_cmd("improve text"), {"cmd": "improve"})
+        self.assertEqual(match_spoken_text_edit_cmd("correct spelling errors"), {"cmd": "spelling"})
+        self.assertEqual(match_spoken_text_edit_cmd("תקן שגיאות כתיב"), {"cmd": "spelling"})
+        self.assertIsNotNone(guess_selected_text_cmd("בעברית", language="he"))
+        self.assertIsNotNone(guess_selected_text_cmd("fix mistakes", language="en"))
+
+        snap = self._rich_snapshot()
+        replaced = []
+        inserted = []
+        translated_calls = []
+        capturer = mock.MagicMock()
+        capturer.replace_selected_text.side_effect = lambda t: replaced.append(t) or True
+        capturer.insert_text.side_effect = lambda t: inserted.append(t) or True
+        capturer.has_speakable_content.side_effect = lambda t: bool(t and any(c.isalnum() for c in t))
+        inspector = mock.MagicMock()
+        inspector.inspect_focused.return_value = snap
+        inspector.focused_edit_context.return_value = EditFocusContext(
+            hwnd=1100, is_editable=True, has_selection=True, selected_text="Hello world"
+        )
+
+        replies = [
+            ListenResult("speech", text="write", language="en"),                # enter writing mode
+            ListenResult("speech", text="Translate to Hebrew", language="en"),  # MUST translate (NOT type!)
+            ListenResult("speech", text="no", language="en"),                   # decline replacement -> original kept!
+            ListenResult("speech", text="hello there", language="en"),          # in writing mode with selection -> MUST ask!
+            ListenResult("speech", text="no", language="en"),                   # decline overwrite!
+            ListenResult("speech", text="stop write", language="en"),           # 'stop write' exits writing, stays listening!
+            ListenResult("speech", text="read", language="en"),                 # reads selected text!
+            ListenResult("speech", text="בעברית", language="he"),               # ambiguous -> guesses translate to HE & asks!
+            ListenResult("speech", text="כן", language="he"),                   # confirms -> translates & asks 2s replace!
+            ListenResult("speech", text="כן", language="he"),                   # confirms replace -> NOW replaces!
+            ListenResult("stopped"),
+        ]
+        listener = mock.MagicMock()
+        listener.is_available.return_value = True
+        listener.listen_once.side_effect = lambda stop_ev, **kw: replies.pop(0) if replies else ListenResult("stopped")
+        engine = mock.MagicMock()
+        engine.is_speaking.return_value = False
+        engine.is_paused.return_value = False
+        engine.has_hebrew_voice.return_value = True
+        engine.is_hebrew.return_value = False
+
+        svc = ReadAloudService(
+            engine=engine, capturer=capturer, hotkey_mgr=mock.MagicMock(),
+            feedback_beeps=False, keyboard_language_fn=lambda: "en",
+            window_inspector=inspector, window_assistant=WindowAssistant(local_model_getter=lambda: None),
+            voice_listener=listener,
+        )
+
+        def fake_tr(txt, src, dst):
+            translated_calls.append((txt, src, dst))
+            return "שלום עולם"
+
+        svc._translate_for_images = fake_tr
+        svc.on_voice_listen_pressed()
+        svc._listen_thread.join(timeout=3.0)
+
+        # NEVER blindly pasted "Translate" or "hello there" over the selected text!
+        self.assertEqual(inserted, [])
+        self.assertEqual(translated_calls, [("Hello world", "en", "he"), ("Hello world", "en", "he")])
+        # Replaced ONLY ONCE — after the final explicit "כן"!
+        self.assertEqual(replaced, ["שלום עולם"])
+        notices = [c.args[0] for c in engine.say_notice.call_args_list]
+        self.assertIn(PROMPT_REPLACE_TRANSLATION["en"], notices)
+        self.assertIn(NOTICE_KEPT_ORIGINAL["en"], notices)
+        self.assertIn(NOTICE_REPLACED["he"], notices)
+        spoken = [c.args[0] for c in engine.speak.call_args_list]
+        self.assertIn("Hello world", spoken)
+
+    def test_write_homophone_claude_editable_stop_write_and_2s_translate_confirm(self):
+        """Tests for approved plan:
+        1) Editable-box detection for Claude contenteditable (aria-role='textbox' without ValuePattern),
+           Windows 11 Notepad (RichEditD2DPT), and Windows Terminal (Claude Code), while rejecting
+           read-only web pages.
+        2) Whisper homophone 'Right?' in an editable box starts writing mode (never scrolls right!),
+           'start to write <text>' dictates inline, 'stop write' / 'הפסק לכתוב' stops writing while
+           staying in listening mode, and low-confidence word suggests Option 1 (write anyway) + 2 options.
+        3) Verbal 'translate' / 'תרגם' follows keyboard language like Ctrl+Alt+T (explicit language
+           overrides keyboard), asks exact prompt with 2-second timeout, and expires cleanly so the
+           next command is never swallowed.
+        """
+        from src.read_aloud_service import (
+            NOTICE_REPLACED,
+            NOTICE_STOPPED_WRITING,
+            PROMPT_REPLACE_TRANSLATION,
+            TRANSLATE_REPLACE_CONFIRM_SECONDS,
+            match_spoken_browser_scroll,
+            match_spoken_write_mode,
+        )
+        from src.window_inspector import EditFocusContext
+
+        # Bare "right"/"left" must NOT trigger scroll (prevents colliding with spoken "write"!)
+        self.assertIsNone(match_spoken_browser_scroll("right"))
+        self.assertIsNone(match_spoken_browser_scroll("Right?"))
+        self.assertIsNone(match_spoken_browser_scroll("left"))
+        self.assertEqual(match_spoken_browser_scroll("scroll right"), ("right", "normal"))
+        self.assertEqual(match_spoken_write_mode("Right?", in_editable=True), ("start_writing", None, ""))
+        self.assertIsNone(match_spoken_write_mode("Right?", in_editable=False))
+        self.assertEqual(match_spoken_write_mode("stop write"), ("stop_writing", None, ""))
+        self.assertEqual(match_spoken_write_mode("הפסק לכתוב"), ("stop_writing", None, ""))
+        self.assertEqual(
+            match_spoken_write_mode("start to write hello world"),
+            ("start_writing", None, "hello world"),
+        )
+
+        # 1) Editable-box UIA detection checks:
+        # 1a) Claude web/Desktop contenteditable prompt box (nested <p> inside role='textbox' div, NO ValuePattern)
+        win_chrome = El(50032, "Claude - Google Chrome", (0, 0, 1400, 900), hwnd=2100)
+        prompt_box = El(50026, "Write your prompt to Claude", (200, 700, 1100, 820), hwnd=2100, parent=win_chrome)
+        prompt_box.CurrentAriaRole = "textbox"
+        inner_p = El(50020, "", (210, 710, 1080, 750), hwnd=2100, parent=prompt_box)
+        insp_claude = WindowInspector(
+            backend=UiaBackend(client=FakeUia(inner_p, win_chrome), module=FakeUiaModule),
+            foreground_info=lambda: (2100, "Chrome_WidgetWin_1", "Claude - Google Chrome", "chrome.exe"),
+            window_rect_of=lambda h: (0, 0, 1400, 900),
+        )
+        ctx_claude = insp_claude.focused_edit_context()
+        self.assertTrue(ctx_claude.is_editable)
+        self.assertIn("Claude", ctx_claude.control_name)
+
+        # 1b) Read-only Chrome web page (UIA_DOCUMENT without aria-role='textbox' or ValuePattern) -> NOT editable!
+        ro_doc = El(50030, "Wikipedia", (0, 80, 1400, 900), hwnd=2101, parent=win_chrome)
+        insp_ro = WindowInspector(
+            backend=UiaBackend(client=FakeUia(ro_doc, win_chrome), module=FakeUiaModule),
+            foreground_info=lambda: (2101, "Chrome_WidgetWin_1", "Wikipedia - Google Chrome", "chrome.exe"),
+            window_rect_of=lambda h: (0, 0, 1400, 900),
+        )
+        self.assertFalse(insp_ro.focused_edit_context().is_editable)
+
+        # 1c) Windows Terminal (Claude Code CLI) -> editable!
+        wt_win = El(50032, "Claude Code", (0, 0, 1200, 800), hwnd=2102)
+        wt_pane = El(50033, "TermControl", (10, 40, 1190, 790), hwnd=2102, parent=wt_win)
+        insp_wt = WindowInspector(
+            backend=UiaBackend(client=FakeUia(wt_pane, wt_win), module=FakeUiaModule),
+            foreground_info=lambda: (2102, "CASCADIA_HOSTING_WINDOW_CLASS", "Claude Code", "WindowsTerminal.exe"),
+            window_rect_of=lambda h: (0, 0, 1200, 800),
+        )
+        self.assertTrue(insp_wt.focused_edit_context().is_editable)
+
+        # 2) End-to-end write homophone ('Right?'), low-confidence 3 options, 'stop write', and
+        #    verbal 'translate' with 2-second confirmation timeout + clean recovery!
+        snap = self._rich_snapshot()
+        inserted = []
+        replaced = []
+        scrolled = []
+        confirm_timeouts = []
+        kb_lang_box = ["en"]
+
+        capturer = mock.MagicMock()
+        capturer.insert_text.side_effect = lambda t: inserted.append(t) or True
+        capturer.replace_selected_text.side_effect = lambda t: replaced.append(t) or True
+        capturer.has_speakable_content.side_effect = lambda t: bool(t and any(c.isalnum() for c in t))
+
+        edit_ctx_box = [EditFocusContext(hwnd=1100, is_editable=True, has_selection=False, control_name="Prompt")]
+        inspector = mock.MagicMock()
+        inspector.inspect_focused.return_value = snap
+        inspector.focused_edit_context.side_effect = lambda: edit_ctx_box[0]
+
+        model = mock.MagicMock()
+        model.chat_text.return_value = "their\nthere"
+        assistant = WindowAssistant(local_model_getter=lambda: model)
+
+        replies = [
+            ListenResult("speech", text="Right?", language="en"),                      # homophone -> enters writing mode!
+            ListenResult("speech", text="hello Claude", language="en"),                # dictated!
+            ListenResult("speech", text="thair", language="en", low_confidence=True),  # offers Option 1 anyway + 2 close!
+            ListenResult("speech", text="1", language="en"),                           # chooses Option 1 (write anyway)!
+            ListenResult("speech", text="stop write", language="en"),                  # stops writing, stays listening!
+            ListenResult("speech", text="start to write good morning", language="en"), # inline start+write!
+            ListenResult("speech", text="הפסק לכתוב", language="he"),                  # Hebrew stop writing!
+            # Now select English text & test verbal 'translate' with EN keyboard -> reads as-is (no replace prompt)!
+            ListenResult("speech", text="translate", language="en"),
+            # Now explicit 'translate to hebrew' -> asks 2s replace prompt, times out (no replace!), then next cmd works!
+            ListenResult("speech", text="translate to hebrew", language="en"),
+            ListenResult("timeout"),                                                   # 2-second timeout!
+            # Next command right after 2s timeout is NOT swallowed: translates & user says 'כן' -> replaces!
+            ListenResult("speech", text="translate to hebrew", language="en"),
+            ListenResult("speech", text="כן", language="he"),
+            ListenResult("stopped"),
+        ]
+        listener = mock.MagicMock()
+        listener.is_available.return_value = True
+
+        def fake_listen(stop_ev, **kw):
+            if kw.get("silence_timeout_s") == TRANSLATE_REPLACE_CONFIRM_SECONDS:
+                confirm_timeouts.append(kw.get("silence_timeout_s"))
+            nxt = replies.pop(0) if replies else ListenResult("stopped")
+            # Switch edit_ctx to have selected text once we reach the translate steps
+            if nxt.text in ("translate", "translate to hebrew"):
+                edit_ctx_box[0] = EditFocusContext(
+                    hwnd=1100, is_editable=True, has_selection=True, selected_text="Hello world"
+                )
+            return nxt
+
+        listener.listen_once.side_effect = fake_listen
+        engine = mock.MagicMock()
+        engine.is_speaking.return_value = False
+        engine.is_paused.return_value = False
+        engine.has_hebrew_voice.return_value = True
+        engine.is_hebrew.return_value = False
+
+        svc = ReadAloudService(
+            engine=engine, capturer=capturer, hotkey_mgr=mock.MagicMock(),
+            feedback_beeps=False, keyboard_language_fn=lambda: kb_lang_box[0],
+            window_inspector=inspector, window_assistant=assistant, voice_listener=listener,
+            browser_scroll_fn=lambda *a: scrolled.append(a) or True,
+        )
+        svc._translate_for_images = lambda txt, src, dst: "שלום עולם"
+        svc.on_voice_listen_pressed()
+        svc._listen_thread.join(timeout=3.0)
+
+        # 'Right?' NEVER scrolled!
+        self.assertEqual(scrolled, [])
+        # Dictated all 3 texts cleanly with smart pre-caret spacing (no stray trailing spaces!)
+        self.assertEqual(inserted, ["hello Claude", " thair", " good morning"])
+        # Low-confidence prompt explicitly mentioned Option 1 write anyway + Option 2 + Option 3
+        notices = [c.args[0] for c in engine.say_notice.call_args_list]
+        self.assertTrue(any("Option 1: write thair anyway" in n and "Option 2: their" in n for n in notices))
+        self.assertIn(NOTICE_STOPPED_WRITING["en"], notices)
+        self.assertIn(NOTICE_STOPPED_WRITING["he"], notices)
+        # 2-second confirmation was used for both explicit translations; replaced ONLY on the confirmed one!
+        self.assertEqual(confirm_timeouts, [2.0, 2.0])
+        self.assertIn(PROMPT_REPLACE_TRANSLATION["en"], notices)
+        self.assertEqual(replaced, ["שלום עולם"])
+        self.assertIn(NOTICE_REPLACED["en"], notices)
+
+    def test_smart_spacing_newline_delete_literal_write_and_interactive_help(self):
+        """Comprehensive tests for:
+        1) Smart pre-caret spacing (start of line / after space -> direct; after letter/sign -> prepends ' ').
+        2) 'new line'/'next line'/'שורה חדשה'/'שורה הבאה' (Shift+Enter in Claude/Chrome vs Enter in Notepad).
+        3) 'delete'/'מחק' (sign -> single Backspace, word -> Ctrl+Shift+Left+Backspace).
+        4) Literal 'write <command>' / 'כתוב <פקודה>' inside writing mode writes the command text instead of running it.
+        5) 'help please'/'עזרה בבקשה', Ctrl+Alt+Enter pause/resume mid-help, and paused 'help with <topic>'
+           ('help with write', 'help with delete', 'help with scroll', 'help with shortcuts',
+            'help with keyboard shortcuts', 'עזרה עם כתיבה', 'עזרה עם קיצורי מקשים').
+        """
+        from src.read_aloud_service import (
+            match_spoken_delete,
+            match_spoken_help,
+            match_spoken_literal_write,
+            match_spoken_new_line,
+        )
+        from src.text_capturer import format_dictated_text
+        from src.voice_help import answer_help_with, build_full_voice_help
+        from src.window_inspector import EditFocusContext
+
+        # 1) Smart spacing helper unit checks
+        self.assertEqual(format_dictated_text("hello", prev_char=""), "hello")
+        self.assertEqual(format_dictated_text("hello", prev_char="\n"), "hello")
+        self.assertEqual(format_dictated_text("hello", prev_char=" "), "hello")
+        self.assertEqual(format_dictated_text("world", prev_char="o"), " world")
+        self.assertEqual(format_dictated_text("next", prev_char="."), " next")
+        self.assertEqual(format_dictated_text("שלום", prev_char="ם"), " שלום")
+        self.assertEqual(format_dictated_text("first", prev_char=None, last_ended_with_word=False), "first")
+        self.assertEqual(format_dictated_text("second", prev_char=None, last_ended_with_word=True), " second")
+
+        # 2) Bilingual parser checks
+        self.assertTrue(match_spoken_new_line("new line"))
+        self.assertTrue(match_spoken_new_line("next line"))
+        self.assertTrue(match_spoken_new_line("שורה חדשה"))
+        self.assertTrue(match_spoken_new_line("שורה הבאה"))
+        self.assertTrue(match_spoken_new_line("רד שורה"))
+        self.assertTrue(match_spoken_delete("delete"))
+        self.assertTrue(match_spoken_delete("מחק"))
+        self.assertTrue(match_spoken_delete("תמחק"))
+        self.assertEqual(match_spoken_literal_write("write new line"), "new line")
+        self.assertEqual(match_spoken_literal_write("Write delete."), "delete")
+        self.assertEqual(match_spoken_literal_write("write stop write"), "stop write")
+        self.assertEqual(match_spoken_literal_write("כתוב שורה חדשה"), "שורה חדשה")
+        self.assertEqual(match_spoken_literal_write("כתוב מחק"), "מחק")
+        self.assertIsNone(match_spoken_literal_write("write in hebrew"))
+        self.assertIsNone(match_spoken_literal_write("תכתוב באנגלית"))
+        self.assertEqual(match_spoken_help("help please"), ("full", ""))
+        self.assertEqual(match_spoken_help("עזרה בבקשה"), ("full", ""))
+        self.assertEqual(match_spoken_help("help with write"), ("topic", "write"))
+        self.assertEqual(match_spoken_help("help with delete"), ("topic", "delete"))
+        self.assertEqual(match_spoken_help("help with scroll"), ("topic", "scroll"))
+        self.assertEqual(match_spoken_help("help with shortcuts"), ("topic", "shortcuts"))
+        self.assertEqual(match_spoken_help("help with keyboard shortcuts"), ("topic", "keyboard shortcuts"))
+        self.assertEqual(match_spoken_help("עזרה עם כתיבה"), ("topic", "כתיבה"))
+        self.assertEqual(match_spoken_help("עזרה עם קיצורי מקשים"), ("topic", "קיצורי מקשים"))
+
+        # Help catalog checks (English & Hebrew)
+        self.assertIn("new line", build_full_voice_help("en").lower())
+        self.assertIn("שורה חדשה", build_full_voice_help("he"))
+        self.assertIn("Control Alt R", answer_help_with("keyboard shortcuts", "en"))
+        self.assertIn("קונטרול אלט", answer_help_with("קיצורי מקשים", "he"))
+        self.assertIn("write new line", answer_help_with("write", "en").lower())
+        self.assertIn("delete", answer_help_with("delete", "en").lower())
+        self.assertIn("scroll down", answer_help_with("scroll", "en").lower())
+
+        # 3) End-to-end Ctrl+Alt+L session testing spacing, new line (Notepad vs Claude), delete,
+        #    literal "write <command>", "help please", Ctrl+Alt+Enter pause/resume, and "help with ..."!
+        snap = self._rich_snapshot()
+        inserted = []
+        newlines = []
+        deletes = []
+        capturer = mock.MagicMock()
+        capturer.insert_text.side_effect = lambda t: inserted.append(t) or True
+        capturer.send_new_line.side_effect = lambda use_shift_enter=False: newlines.append(use_shift_enter) or True
+        capturer.delete_last_word_or_sign.side_effect = lambda prev_char=None: deletes.append(prev_char) or True
+
+        edit_ctx_box = [
+            EditFocusContext(hwnd=1100, is_editable=True, prev_char="a", process_name="Notepad.exe")
+        ]
+        inspector = mock.MagicMock()
+        inspector.inspect_focused.return_value = snap
+        inspector.focused_edit_context.side_effect = lambda: edit_ctx_box[0]
+
+        spoken = []
+        paused_flag = [False]
+        speaking_flag = [False]
+        engine = mock.MagicMock()
+        engine.is_speaking.side_effect = lambda: speaking_flag[0]
+        engine.is_paused.side_effect = lambda: paused_flag[0]
+        engine.pause.side_effect = lambda: paused_flag.__setitem__(0, True) or True
+        engine.resume.side_effect = lambda: paused_flag.__setitem__(0, False) or True
+        engine.has_hebrew_voice.return_value = True
+        engine.is_hebrew.return_value = False
+
+        def fake_speak(txt, **kw):
+            spoken.append(txt)
+            speaking_flag[0] = True
+            paused_flag[0] = False
+
+        engine.speak.side_effect = fake_speak
+
+        svc_ref = [None]
+        step = [0]
+        script = [
+            # Writing mode with prev_char='a' -> prepends space!
+            ("write", "en", EditFocusContext(hwnd=1100, is_editable=True, prev_char="a", process_name="Notepad.exe")),
+            ("world", "en", EditFocusContext(hwnd=1100, is_editable=True, prev_char="a", process_name="Notepad.exe")),
+            # Literal "write new line" & "write delete" while in writing mode -> written, NOT executed!
+            ("write new line", "en", EditFocusContext(hwnd=1100, is_editable=True, prev_char=" ", process_name="Notepad.exe")),
+            ("write delete", "en", EditFocusContext(hwnd=1100, is_editable=True, prev_char="e", process_name="Notepad.exe")),
+            # Real "new line" in Notepad -> Enter (use_shift_enter=False), next write at start of line has NO leading space!
+            ("new line", "en", EditFocusContext(hwnd=1100, is_editable=True, prev_char="e", process_name="Notepad.exe")),
+            ("fresh", "en", EditFocusContext(hwnd=1100, is_editable=True, prev_char="\n", process_name="Notepad.exe")),
+            # Real "שורה הבאה" in Claude Chrome prompt -> Shift+Enter (use_shift_enter=True)!
+            ("שורה הבאה", "he", EditFocusContext(hwnd=1100, is_editable=True, prev_char="h", process_name="chrome.exe")),
+            # Delete punctuation sign '.' vs word 'd'
+            ("delete", "en", EditFocusContext(hwnd=1100, is_editable=True, prev_char=".", process_name="Notepad.exe")),
+            ("מחק", "he", EditFocusContext(hwnd=1100, is_editable=True, prev_char="d", process_name="Notepad.exe")),
+            ("stop write", "en", EditFocusContext(hwnd=1100, is_editable=True, prev_char=" ", process_name="Notepad.exe")),
+            # Full help -> then simulate Ctrl+Alt+Enter pause + resume + pause + "help with shortcuts"!
+            ("help please", "en", EditFocusContext(hwnd=1100, is_editable=False)),
+            ("help with keyboard shortcuts", "en", EditFocusContext(hwnd=1100, is_editable=False)),
+            ("עזרה עם כתיבה", "he", EditFocusContext(hwnd=1100, is_editable=False)),
+        ]
+
+        listener = mock.MagicMock()
+        listener.is_available.return_value = True
+
+        def fake_listen_once(stop_ev, **kw):
+            idx = step[0]
+            step[0] += 1
+            if idx == 11:
+                # Mid-help: user presses Ctrl+Alt+Enter to pause, presses again to resume, then pauses to ask!
+                svc_ref[0].on_pause_pressed()
+                self.assertTrue(paused_flag[0])
+                svc_ref[0].on_pause_pressed()
+                self.assertFalse(paused_flag[0])
+                svc_ref[0].on_pause_pressed()
+                self.assertTrue(paused_flag[0])
+            if idx < len(script):
+                txt, lng, ctx = script[idx]
+                edit_ctx_box[0] = ctx
+                return ListenResult("speech", text=txt, language=lng)
+            return ListenResult("stopped")
+
+        listener.listen_once.side_effect = fake_listen_once
+        svc = ReadAloudService(
+            engine=engine, capturer=capturer, hotkey_mgr=mock.MagicMock(),
+            feedback_beeps=False, keyboard_language_fn=lambda: "en",
+            window_inspector=inspector, window_assistant=WindowAssistant(local_model_getter=lambda: None),
+            voice_listener=listener,
+        )
+        svc_ref[0] = svc
+        svc.on_voice_listen_pressed()
+        svc._listen_thread.join(timeout=3.0)
+
+        # Verify smart spacing + literal write + zero accidental execution!
+        self.assertEqual(inserted, [" world", "new line", " delete", "fresh"])
+        # Notepad got Enter (False), Chrome/Claude got Shift+Enter (True)
+        self.assertEqual(newlines, [False, True])
+        # Delete received prev_char='.' then prev_char='d'
+        self.assertEqual(deletes, [".", "d"])
+        # Full help + focused shortcuts help + Hebrew write help were all spoken!
+        self.assertTrue(any("Voice commands help" in s for s in spoken))
+        self.assertTrue(any("Keyboard shortcuts:" in s and "Control Alt R" in s for s in spoken))
+        self.assertTrue(any("כתיבה והכתבה:" in s for s in spoken))
+
+    def test_ctrl_alt_t_editable_asks_to_replace_while_readonly_only_reads(self):
+        from src.read_aloud_service import NOTICE_KEPT_ORIGINAL, NOTICE_REPLACED, PROMPT_REPLACE_TRANSLATION
+        from src.window_inspector import EditFocusContext
+
+        # 1) Editable field + user confirms "yes" -> replaces selection with translation
+        replaced = []
+        capturer = mock.MagicMock()
+        capturer.get_selected_text.return_value = "Hello world"
+        capturer.has_speakable_content.return_value = True
+        capturer.last_image_parts = None
+        capturer.last_capture_issue = None
+        capturer.replace_selected_text.side_effect = lambda t: replaced.append(t) or True
+        translator = mock.MagicMock()
+        translator.is_installed.return_value = True
+        translator.translate_stream.return_value = iter(["שלום עולם"])
+        engine = mock.MagicMock()
+        engine.is_speaking.return_value = False
+        engine.has_hebrew_voice.return_value = True
+        engine.start_stream.return_value = FakeStream()
+        inspector = mock.MagicMock()
+        inspector.focused_edit_context.return_value = EditFocusContext(hwnd=1, is_editable=True, has_selection=True)
+        listener = mock.MagicMock()
+        listener.is_available.return_value = True
+        listener.listen_once.return_value = ListenResult("speech", text="כן", language="he")
+
+        svc = ReadAloudService(
+            engine=engine, capturer=capturer, hotkey_mgr=mock.MagicMock(),
+            feedback_beeps=False, translator=translator, keyboard_language_fn=lambda: "he",
+            window_inspector=inspector, voice_listener=listener, doc_clear_delay=0.0,
+        )
+        svc.on_translate_pressed()
+        self.assertEqual(replaced, ["שלום עולם"])
+        notices = [c.args[0] for c in engine.say_notice.call_args_list]
+        self.assertIn(PROMPT_REPLACE_TRANSLATION["he"], notices)
+        self.assertIn(NOTICE_REPLACED["he"], notices)
+
+        # 2) Read-only page -> ONLY reads translation, NEVER asks to replace!
+        replaced_ro = []
+        capturer_ro = mock.MagicMock()
+        capturer_ro.get_selected_text.return_value = "Hello world"
+        capturer_ro.has_speakable_content.return_value = True
+        capturer_ro.last_image_parts = None
+        capturer_ro.last_capture_issue = None
+        capturer_ro.replace_selected_text.side_effect = lambda t: replaced_ro.append(t) or True
+        translator_ro = mock.MagicMock()
+        translator_ro.is_installed.return_value = True
+        translator_ro.translate_stream.return_value = iter(["שלום עולם"])
+        engine_ro = mock.MagicMock()
+        engine_ro.is_speaking.return_value = False
+        engine_ro.has_hebrew_voice.return_value = True
+        engine_ro.start_stream.return_value = FakeStream()
+        inspector_ro = mock.MagicMock()
+        inspector_ro.focused_edit_context.return_value = EditFocusContext(hwnd=2, is_editable=False)
+        svc_ro = ReadAloudService(
+            engine=engine_ro, capturer=capturer_ro, hotkey_mgr=mock.MagicMock(),
+            feedback_beeps=False, translator=translator_ro, keyboard_language_fn=lambda: "he",
+            window_inspector=inspector_ro, voice_listener=listener, doc_clear_delay=0.0,
+        )
+        svc_ro.on_translate_pressed()
+        self.assertEqual(replaced_ro, [])
+        engine_ro.say_notice.assert_not_called()
+
+    def test_voice_barge_in_back_fast_unclear_and_continue_preserve_document(self):
+        """Regression test for live user report:
+        1) Barge-in during reading preserves _current_doc & word index ('back back back' -> -3 words).
+        2) Repeated 'fast fast fast' increases rate +3 and resumes reading; 'faster' when idle adjusts rate & speaks notice.
+        3) Unclear barge-in speaks NOTICE_BARGE_IN_UNCLEAR and 'continue' / 'המשך' resumes from exact paused word.
+        4) VoiceListener returns ListenResult('unclear') when a barge-in utterance transcribes empty/hallucination.
+        """
+        from src.read_aloud_service import (
+            NOTICE_BARGE_IN_UNCLEAR,
+            NOTICE_SPEED_FASTER,
+            match_spoken_playback_nav,
+        )
+        from src.text_model import TextDocument
+        from src.voice_listener import VoiceListener
+
+        # Parser checks for repeated fast/slow/back and continue/resume
+        self.assertEqual(match_spoken_playback_nav("Back, back, back."), ("backward", 3))
+        self.assertEqual(match_spoken_playback_nav("Fast, fast, fast."), ("faster", 3))
+        self.assertEqual(match_spoken_playback_nav("slow slow"), ("slower", 2))
+        self.assertEqual(match_spoken_playback_nav("מהר מהר"), ("faster", 2))
+        self.assertEqual(match_spoken_playback_nav("continue"), ("continue", 1))
+        self.assertEqual(match_spoken_playback_nav("המשך"), ("continue", 1))
+
+        # Service barge-in sequence:
+        # Step 1: User starts reading via Ctrl+Alt+R while listening -> barge-in + "Back, back, back." -> word 6 - 3 = 3
+        # Step 2: Barge-in + "Fast, fast, fast." -> rate 0 -> +3 and resumes from word 3
+        # Step 3: Barge-in + unclear -> says NOTICE_BARGE_IN_UNCLEAR (without losing paused doc/word 3)
+        # Step 4: User says "continue" -> resumes from word 3!
+        # Step 5: User says "stop" then "Faster!" while idle -> rate +3 -> +4 and speaks NOTICE_SPEED_FASTER
+        snap = self._rich_snapshot()
+        doc = TextDocument("zero one two three four five six seven eight nine ten")
+        engine = mock.MagicMock()
+        engine.is_speaking.return_value = False
+        engine.is_paused.return_value = False
+        engine.has_hebrew_voice.return_value = True
+        engine.is_hebrew.return_value = False
+        rate_box = [0]
+        word_box = [6]
+        engine.get_rate.side_effect = lambda: rate_box[0]
+        engine.set_rate.side_effect = lambda r: rate_box.__setitem__(0, r)
+        engine.get_current_word_index.side_effect = lambda d: word_box[0]
+        engine.pause.return_value = True
+
+        def fake_seek(d, idx):
+            word_box[0] = idx
+
+        engine.seek_and_play.side_effect = fake_seek
+
+        step = [0]
+        listener = mock.MagicMock()
+        listener.is_available.return_value = True
+        svc_ref = [None]
+
+        def fake_listen_once(stop_ev, hint_language="en", silence_timeout_s=None,
+                             on_speech_end=None, on_transcribe_empty=None,
+                             is_tts_speaking=None, on_barge_in=None):
+            idx = step[0]
+            step[0] += 1
+            if idx == 0:
+                # Simulate user pressing Ctrl+Alt+R after Ctrl+Alt+L started, then barging in!
+                svc_ref[0]._current_doc = doc
+                word_box[0] = 6
+                on_barge_in()
+                # Simulate DocCacheCleanup firing while paused/transcribing — must NOT wipe doc!
+                svc_ref[0]._current_doc = None
+                return ListenResult("speech", text="Back, back, back.", language="en")
+            if idx == 1:
+                word_box[0] = 3
+                on_barge_in()
+                return ListenResult("speech", text="Fast, fast, fast.", language="en")
+            if idx == 2:
+                word_box[0] = 7
+                on_barge_in()
+                return ListenResult("unclear", language="en")
+            if idx == 3:
+                # Even if notice finished and engine word index reset to 0, 'continue' resumes word 7!
+                word_box[0] = 0
+                return ListenResult("speech", text="continue", language="en")
+            if idx == 4:
+                return ListenResult("speech", text="stop", language="en")
+            if idx == 5:
+                svc_ref[0]._current_doc = None
+                return ListenResult("speech", text="Faster!", language="en")
+            return ListenResult("stopped")
+
+        listener.listen_once.side_effect = fake_listen_once
+        inspector = mock.MagicMock()
+        inspector.inspect_focused.return_value = snap
+        svc = ReadAloudService(
+            engine=engine, capturer=mock.MagicMock(), hotkey_mgr=mock.MagicMock(),
+            feedback_beeps=False, keyboard_language_fn=lambda: "en",
+            window_inspector=inspector, window_assistant=WindowAssistant(local_model_getter=lambda: None),
+            voice_listener=listener, doc_clear_delay=0.0,
+        )
+        svc_ref[0] = svc
+        svc.on_voice_listen_pressed()
+        svc._listen_thread.join(timeout=3.0)
+
+        seek_indices = [c.args[1] for c in engine.seek_and_play.call_args_list]
+        self.assertEqual(seek_indices, [3, 3, 7])
+        self.assertEqual([c.args[0] for c in engine.set_rate.call_args_list], [3, 4])
+        notices = [c.args[0] for c in engine.say_notice.call_args_list]
+        self.assertIn(NOTICE_BARGE_IN_UNCLEAR["en"], notices)
+        self.assertIn(NOTICE_SPEED_FASTER["en"], notices)
+
+        # VoiceListener unit check: barge-in utterance that transcribes empty/hallucination -> status="unclear"
+        import numpy as np
+
+        tts_chunk = np.full(1600, 0.01, dtype=np.float32)
+        loud_chunk = np.full(1600, 0.20, dtype=np.float32)
+        quiet_chunk = np.zeros(1600, dtype=np.float32)
+        chunks = [tts_chunk] * 4 + [loud_chunk] * 6 + [quiet_chunk] * 10
+        fake_now = [0.0]
+
+        class FakeMic:
+            def __init__(self):
+                self._i = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read_chunk(self, stop_ev):
+                fake_now[0] += 0.1
+                if self._i < len(chunks):
+                    c = chunks[self._i]
+                    self._i += 1
+                    return c
+                return None
+
+        fake_transcriber = mock.MagicMock()
+        fake_transcriber.is_available.return_value = True
+        fake_transcriber.transcribe.return_value = ("", "en")
+        fake_transcriber.last_avg_logprob = None
+        vl = VoiceListener(
+            transcriber=fake_transcriber,
+            mic_factory=FakeMic,
+            silence_timeout_s=5.0,
+            clock=lambda: fake_now[0],
+        )
+        barged = []
+        tts_on = [True]
+
+        def on_bi():
+            barged.append(True)
+            tts_on[0] = False
+
+        res = vl.listen_once(
+            threading.Event(),
+            hint_language="en",
+            is_tts_speaking=lambda: tts_on[0],
+            on_barge_in=on_bi,
+        )
+        self.assertTrue(barged)
+        self.assertEqual(res.status, "unclear")
 
 
 class TestVoiceComponentManifest(unittest.TestCase):

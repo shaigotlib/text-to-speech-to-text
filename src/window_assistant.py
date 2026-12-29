@@ -20,8 +20,9 @@ from typing import Callable, List, Optional, Tuple
 
 from src.image_language import LANG_EN, LANG_HE, Translate, norm_lang, translate_sentences
 from src.image_utils import make_image, prepare_for_upload
+from src.translation import detect_text_language
 from src.voice_listener import is_whisper_hallucination
-from src.window_inspector import WindowControl, WindowImage, WindowRegion, WindowSnapshot
+from src.window_inspector import WindowControl, WindowImage, WindowRegion, WindowSection, WindowSnapshot
 
 NOTICE_LISTENING = {
     LANG_EN: "Listening.",
@@ -57,18 +58,50 @@ NOTICE_CLARIFY_REQUEST = {
 }
 
 WINDOW_OVERVIEW_PROMPT = (
-    "Describe this focused application window at a high level for a blind listener in 2 to 6 concise "
-    "English sentences. Start by naming the application (for example: 'The focused window is Microsoft Outlook...'). "
-    "Describe its main spatial areas using the exact repeatable area names from the verified UI Automation "
-    "facts below (such as: on the left, at the top, below it, in the center, on the right, at the bottom, "
-    "main menu, open submenu, icon toolbar, browser tabs, navigation pane, list of folders, list of emails, "
-    "list of files, reading pane, text editor, paragraphs of text, form, clickable buttons, clickable links, "
-    "visible images) so the listener can immediately ask for details about any area by name in a follow-up request. "
-    "If the window contains a form, dialog, or interactive controls, explicitly describe the form fields "
-    "and list the clickable buttons and clickable links that exist. "
-    "Use the verified UI Automation facts below for exact counts, selected items, buttons, and titles; never invent "
-    "elements that are not shown.\n\n"
+    "Describe this focused application window at a high level for a blind listener using numbered "
+    "sections that match the exact numbered sections listed in the verified UI Automation facts below.\n"
+    "STRICT FORMAT RULES:\n"
+    "1. Start immediately with 'Section 1:' and describe each section in order ('Section 1: ... Section 2: ...').\n"
+    "2. Mention the application name in Section 1 and keep each section concise (1-2 sentences) using "
+    "clear, repeatable area names (main menu, open submenu, icon toolbar, browser tabs, navigation pane, "
+    "list of folders, list of emails, list of files, reading pane, text editor, paragraphs of text, form, "
+    "clickable buttons, clickable links, visible images/photos/diagrams).\n"
+    "3. Keep the EXACT same section numbers (Section 1 through Section N) as the verified facts below so "
+    "the user can follow up with 'read section 2', 'translate section 2', 'summarize section 2', "
+    "'focus section 2', or 'describe the images in section 3'.\n"
+    "4. If a section contains form fields, buttons, or links, explicitly mention them. Never invent elements.\n"
+    "5. Output plain spoken prose with no markdown bullets, asterisks, or headings.\n\n"
     "Verified UI Automation facts for this focused window:\n{context}"
+)
+
+SECTION_SUMMARY_PROMPT = (
+    "Summarize Section {index} ({title}) of the focused window ({app_name}) for a blind listener "
+    "in 3 to 6 clear spoken sentences. Provide MORE concrete detail than a one-sentence overview "
+    "(main topics, key facts, numbers, notable items, form fields, buttons, or visual elements), "
+    "strictly grounded in the content below. No markdown bullets or asterisks.\n\n"
+    "Section {index} content:\n{content}"
+)
+
+SPELLING_CORRECTION_PROMPT = (
+    "Correct ONLY spelling and typo mistakes in the following {lang_name} text. "
+    "Keep the EXACT same language ({lang_name}), meaning, tone, punctuation style, and line structure. "
+    "Do NOT translate, do NOT explain, do NOT add quotes or commentary — output ONLY the corrected text.\n\n"
+    "{text}"
+)
+
+IMPROVE_WORDING_PROMPT = (
+    "Improve the wording and clarity of the following {lang_name} text so it reads more naturally "
+    "and professionally while preserving ALL facts, meaning, names, numbers, and the EXACT same language "
+    "({lang_name}). Do NOT translate, do NOT explain, do NOT add quotes or commentary — output ONLY the improved text.\n\n"
+    "{text}"
+)
+
+WORD_GUESS_PROMPT = (
+    "An offline speech recognizer heard the following {lang_name} dictation with low confidence:\n"
+    "\"{text}\"\n"
+    "Provide at most 2 close, natural, reasonable alternative phrases or word corrections in {lang_name} "
+    "that sound very similar to what was heard and make sense in context. "
+    "Output ONLY one alternative per line (maximum 2 lines), with no numbering, quotes, or explanations."
 )
 
 WINDOW_QA_PROMPT = (
@@ -159,10 +192,97 @@ _LINKS_Q_RE = re.compile(r"\blinks?\b|קישור(?:ים)?|לינק(?:ים)?", re
 _DESCRIBE_RE = re.compile(r"\b(?:describe|explain|summarize|overview|what\s+is\s+in\s+this)\b|תתאר|תאר|הסבר|סכם", re.I)
 _SUMMARIZE_RE = re.compile(r"\b(?:summarize|explain|analyze|compare)\b|סכם|הסבר|נתח", re.I)
 _WINDOW_OVERVIEW_Q_RE = re.compile(
-    r"\b(?:describe|summarize|overview\s+of)\s+(?:this|the)\s+window\b|\bwhat(?:'s|\s+is)\s+in\s+(?:this|the)\s+window\b|"
-    r"(?:תאר|תתאר|סכם)\s+את\s+החלון|מה\s+יש\s+בחלון",
+    r"\b(?:describe|summarize|overview\s+of)\s+(?:this|the)(?:\s+focused)?\s+windows?\b|"
+    r"\bwhat(?:'s|\s+is)\s+in\s+(?:this|the)(?:\s+focused)?\s+windows?\b|"
+    r"(?:תאר|תתאר|סכם)\s+(?:את\s+)?ה?חלון(?:\s+(?:שבפוקוס|שבפוסט|הפעיל|הנוכחי|הזה))?|"
+    r"מה\s+יש\s+בחלון",
     re.I,
 )
+_SECTION_REF_RE = re.compile(
+    r"\b(?:section|part|area)\s+(?:number\s+)?(\d{1,2}|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|one|two|three|four|five|six|seven|eight|nine|ten|last)\b|"
+    r"\b(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last)\s+(?:section|part|area)\b|"
+    r"(?:ב?ה?(?:סעיף|חלק|אזור))\s+(?:מספר\s+)?(\d{1,2}|ראשון|ראשונה|הראשון|הראשונה|אחד|אחת|שני|שנייה|שניה|השני|השנייה|השניה|שניים|שתיים|שלישי|שלישית|השלישי|השלישית|שלוש|שלושה|רביעי|רביעית|הרביעי|הרביעית|ארבע|ארבעה|חמישי|חמישית|החמישי|החמישית|חמש|חמישה|שישי|שישית|שש|שביעי|שביעית|שבע|שמיני|שמינית|שמונה|תשיעי|תשיעית|תשע|עשירי|עשירית|עשר|אחרון|אחרונה|האחרון|האחרונה)",
+    re.I,
+)
+_TRANSLATE_CMD_RE = re.compile(r"\btranslate\b|תרגם|לתרגם|תתרגם", re.I)
+_TO_HEBREW_RE = re.compile(r"\b(?:to|into|in)\s+hebrew\b|לעברית|בעברית", re.I)
+_TO_ENGLISH_RE = re.compile(r"\b(?:to|into|in)\s+english\b|לאנגלית|באנגלית", re.I)
+_FOCUS_CMD_RE = re.compile(r"\b(?:focus(?:\s+on)?|go\s+to|switch\s+to|move\s+to)\b|התמקד|תתמקד|להתמקד|עבור\s+ל|תעבור\s+ל|גש\s+ל", re.I)
+_EDITABLE_IN_SEC_RE = re.compile(
+    r"\b(?:edit(?:able)?\s*(?:area|box|field|input)?|input\s*(?:box|field)?|text\s*box)\b|"
+    r"(?:שדה|אזור|תיבת)\s*(?:ה?עריכה|ה?טקסט|קלט)|לערוך|ערוך",
+    re.I,
+)
+_SEC_ORDINAL_MAP = {
+    "first": 1, "one": 1, "1": 1, "ראשון": 1, "ראשונה": 1, "הראשון": 1, "הראשונה": 1, "אחד": 1, "אחת": 1,
+    "second": 2, "two": 2, "2": 2, "שני": 2, "שנייה": 2, "שניה": 2, "השני": 2, "השנייה": 2, "השניה": 2, "שניים": 2, "שתיים": 2,
+    "third": 3, "three": 3, "3": 3, "שלישי": 3, "שלישית": 3, "השלישי": 3, "השלישית": 3, "שלוש": 3, "שלושה": 3,
+    "fourth": 4, "four": 4, "4": 4, "רביעי": 4, "רביעית": 4, "הרביעי": 4, "הרביעית": 4, "ארבע": 4, "ארבעה": 4,
+    "fifth": 5, "five": 5, "5": 5, "חמישי": 5, "חמישית": 5, "החמישי": 5, "החמישית": 5, "חמש": 5, "חמישה": 5,
+    "sixth": 6, "six": 6, "6": 6, "שישי": 6, "שישית": 6, "שש": 6,
+    "seventh": 7, "seven": 7, "7": 7, "שביעי": 7, "שביעית": 7, "שבע": 7,
+    "eighth": 8, "eight": 8, "8": 8, "שמיני": 8, "שמינית": 8, "שמונה": 8,
+    "ninth": 9, "nine": 9, "9": 9, "תשיעי": 9, "תשיעית": 9, "תשע": 9,
+    "tenth": 10, "ten": 10, "10": 10, "עשירי": 10, "עשירית": 10, "עשר": 10,
+    "last": -1, "אחרון": -1, "אחרונה": -1, "האחרון": -1, "האחרונה": -1,
+}
+
+
+def parse_section_command(text: str) -> Optional[dict]:
+    """Parse numbered-section verbal commands in English or Hebrew:
+    - read section N
+    - translate section N (keyboard lang) / translate to hebrew|english section N
+    - summarize section N
+    - describe images/photos/diagrams in section N
+    - focus section N
+    - go to first/Nth editable area in section N
+    Returns a structured dict or None if ``text`` does not reference a numbered section."""
+    if not text:
+        return None
+    cleaned = re.sub(r"[\u0591-\u05c7\u200e\u200f\u202a-\u202e\ufeff]", "", text)
+    cleaned = re.sub(r"[.,!?;:\"'״׳…]+", " ", cleaned)
+    cleaned = " ".join(cleaned.split()).strip()
+    m = _SECTION_REF_RE.search(cleaned)
+    if not m:
+        return None
+    tok = (m.group(1) or m.group(2) or m.group(3) or "").strip().lower()
+    sec_num = int(tok) if tok.isdigit() else _SEC_ORDINAL_MAP.get(tok)
+    if sec_num is None or sec_num == 0:
+        return None
+
+    # 1) Editable area inside section N (e.g. "get into the first editable area in section 3")
+    if _EDITABLE_IN_SEC_RE.search(cleaned):
+        # Remove the section phrase before looking for an optional field ordinal ("first"/"second")
+        without_sec = (cleaned[: m.start()] + " " + cleaned[m.end() :]).strip()
+        field_idx = _parse_index(without_sec) or 1
+        return {"action": "edit_in_section", "section": sec_num, "field_index": field_idx}
+
+    # 2) Describe images / photos / diagrams in section N
+    if _IMAGE_RE.search(cleaned):
+        return {"action": "describe_images", "section": sec_num}
+
+    # 3) Translate section N (optional explicit target_lang: 'he' / 'en', else None = keyboard lang)
+    if _TRANSLATE_CMD_RE.search(cleaned):
+        target_lang: Optional[str] = None
+        if _TO_HEBREW_RE.search(cleaned):
+            target_lang = LANG_HE
+        elif _TO_ENGLISH_RE.search(cleaned):
+            target_lang = LANG_EN
+        return {"action": "translate", "section": sec_num, "target_lang": target_lang}
+
+    # 4) Summarize section N
+    if _SUMMARIZE_RE.search(cleaned) or re.search(r"\bsummary\b|סיכום|תמצית", cleaned, re.I):
+        return {"action": "summarize", "section": sec_num}
+
+    # 5) Focus section N
+    if _FOCUS_CMD_RE.search(cleaned) and not _READ_RE.search(cleaned):
+        return {"action": "focus", "section": sec_num}
+
+    # 6) Read section N (explicit 'read' or bare 'section N')
+    if _READ_RE.search(cleaned) or re.match(r"^(?:section|part|area|סעיף|חלק|אזור)\b", cleaned, re.I):
+        return {"action": "read", "section": sec_num}
+
+    return {"action": "read", "section": sec_num}
 _TEXT_BODY_RE = re.compile(r"\b(?:the\s+)?(?:text|content|body|article)\b|את\s+הטקסט|את\s+התוכן", re.I)
 _FACTUAL_Q_RE = re.compile(r"\b(?:what|who|where|when|why|how|which|is\s+there|are\s+there|does|do\s+you)\b|מה|מי|איפה|מתי|למה|איך|האם|כמה", re.I)
 
@@ -312,9 +432,34 @@ class WindowAssistant:
         self.translate = translate
         self._image_describer = image_describer
         self._screen_capture = screen_capture
-        # Remembers the last Ctrl+Alt+D overview for (hwnd, english_overview) so Ctrl+Alt+L
-        # follow-ups map cleanly to the exact areas Ctrl+Alt+D described.
+        # Remembers the last Ctrl+Alt+D overview & numbered sections for hwnd so Ctrl+Alt+L
+        # follow-ups map 1-to-1 to the exact Section 1..N numbers Ctrl+Alt+D announced.
         self._last_overview: Optional[Tuple[int, str]] = None
+        self._last_sections: Optional[Tuple[int, List[WindowSection]]] = None
+
+    def get_sections(self, snapshot: WindowSnapshot) -> List[WindowSection]:
+        """Return remembered numbered sections for ``snapshot.hwnd`` if available, else build them."""
+        if (
+            self._last_sections is not None
+            and self._last_sections[0] == snapshot.hwnd
+            and self._last_sections[1]
+        ):
+            return self._last_sections[1]
+        secs = snapshot.build_sections()
+        self._last_sections = (snapshot.hwnd, secs)
+        return secs
+
+    def resolve_section(self, snapshot: WindowSnapshot, section_num: int) -> Tuple[Optional[WindowSection], int]:
+        """Resolve a 1-based (or -1 for last) section number against ``snapshot``."""
+        secs = self.get_sections(snapshot)
+        total = len(secs)
+        if not secs:
+            return None, 0
+        if section_num == -1:
+            return secs[-1], total
+        if 1 <= section_num <= total:
+            return secs[section_num - 1], total
+        return None, total
 
     def reset_session(self) -> None:
         """Hook called when Ctrl+Alt+L starts/stops. Preserves ``_last_overview`` so follow-up
@@ -343,6 +488,7 @@ class WindowAssistant:
         if not snapshot or not snapshot.has_content():
             return NOTICE_NO_FOCUSED_WINDOW[language]
 
+        sections = snapshot.build_sections()
         english = ""
         model = self._vision_model()
         if model is not None and snapshot.screenshot:
@@ -354,15 +500,346 @@ class WindowAssistant:
                     prep = prepare_for_upload(img, max_edge=edge, upscale_below=0)
                     if prep is not None:
                         prompt = WINDOW_OVERVIEW_PROMPT.format(context=snapshot.summary_context(4500))
-                        raw = model.describe_raw(prep[0], prep[1], cancelled=cancelled, prompt=prompt, max_tokens=450)
-                        english = _clean_model_text(raw)
+                        raw = model.describe_raw(prep[0], prep[1], cancelled=cancelled, prompt=prompt, max_tokens=500)
+                        cand = _clean_model_text(raw)
+                        # Ensure the spoken overview always starts with "Section 1" so section
+                        # numbering matches self._last_sections 1-to-1.
+                        if cand and re.match(r"^section\s+1\b", cand, re.I):
+                            english = cand
+                        elif cand and re.search(r"\bsection\s+1\b", cand, re.I):
+                            m_s1 = re.search(r"\bsection\s+1\b", cand, re.I)
+                            english = cand[m_s1.start() :]
+                        elif cand:
+                            english = f"Section 1: {cand}" if len(sections) <= 1 else snapshot.fallback_overview(sections)
             except Exception as e:
                 logging.warning(f"Vision window overview failed; falling back to UIA summary: {e!r}")
 
         if not english:
-            english = snapshot.fallback_overview()
+            english = snapshot.fallback_overview(sections)
+        self._last_sections = (snapshot.hwnd, sections)
         self._last_overview = (snapshot.hwnd, english)
         return _localize_english(english, language, self.translate)
+
+    # ------------------------------------------------------------------ Section operations
+    def read_section(self, snapshot: WindowSnapshot, section_num: int, language: str = LANG_EN) -> Tuple[str, bool]:
+        """Return ``(text, ok)`` for reading numbered section ``section_num`` verbatim."""
+        language = norm_lang(language)
+        sec, total = self.resolve_section(snapshot, section_num)
+        if sec is None:
+            msg = (
+                f"There are only {total} sections in this window."
+                if total
+                else "There are no sections in this window."
+            )
+            return _localize_english(msg, language, self.translate), False
+        return sec.readable_text(), True
+
+    def translate_section(
+        self,
+        snapshot: WindowSnapshot,
+        section_num: int,
+        target_lang: str,
+        notice_lang: str = LANG_EN,
+    ) -> Tuple[str, bool]:
+        """Translate numbered section ``section_num`` into ``target_lang`` ('en' or 'he')."""
+        target_lang = norm_lang(target_lang)
+        notice_lang = norm_lang(notice_lang)
+        sec, total = self.resolve_section(snapshot, section_num)
+        if sec is None:
+            msg = f"There are only {total} sections in this window." if total else "There are no sections in this window."
+            return _localize_english(msg, notice_lang, self.translate), False
+        text = sec.readable_text()
+        if not text:
+            return _localize_english(f"Section {sec.index} has no text to translate.", notice_lang, self.translate), False
+        src = detect_text_language(text)
+        if src is None or src == target_lang:
+            return text, True
+        if self.translate is None:
+            return _localize_english("Translation is not installed.", notice_lang, self.translate), False
+        translated = translate_sentences(text, src, target_lang, self.translate)
+        return translated or text, True
+
+    def summarize_section(
+        self,
+        snapshot: WindowSnapshot,
+        section_num: int,
+        language: str = LANG_EN,
+        cancelled: Callable[[], bool] = lambda: False,
+    ) -> Tuple[str, bool]:
+        """Summarize numbered section ``section_num`` with more detail than the Ctrl+Alt+D overview."""
+        language = norm_lang(language)
+        sec, total = self.resolve_section(snapshot, section_num)
+        if sec is None:
+            msg = f"There are only {total} sections in this window." if total else "There are no sections in this window."
+            return _localize_english(msg, language, self.translate), False
+
+        content_parts: List[str] = [f"Title: {sec.title} ({sec.kind}, {sec.position})"]
+        if sec.selected:
+            content_parts.append(f"Selected item: {sec.selected}")
+        if sec.items:
+            content_parts.append(f"Items ({len(sec.items)}): " + ", ".join(sec.items[:40]))
+        if sec.text:
+            content_parts.append(f"Text:\n{sec.text[:3500]}")
+        if sec.controls:
+            ctrls = ", ".join(
+                f"{c.name or c.kind} ({c.kind})" + (f" = {c.value}" if c.value else "")
+                for c in sec.controls[:20]
+            )
+            content_parts.append(f"Controls: {ctrls}")
+        if sec.images:
+            imgs = ", ".join(im.name or f"Image {im.index}" for im in sec.images[:8])
+            content_parts.append(f"Images ({len(sec.images)}): {imgs}")
+        sec_content = "\n".join(content_parts)
+
+        model = self._vision_model()
+        if model is not None:
+            try:
+                prompt = SECTION_SUMMARY_PROMPT.format(
+                    index=sec.index, title=sec.title, app_name=snapshot.app_name, content=sec_content
+                )
+                chat_fn = getattr(model, "chat_text", None)
+                if callable(chat_fn):
+                    raw = chat_fn(prompt, cancelled=cancelled, max_tokens=420)
+                elif snapshot.screenshot:
+                    img = make_image(snapshot.screenshot, "window")
+                    prep = prepare_for_upload(img, max_edge=768, upscale_below=0) if img else None
+                    raw = model.describe_raw(prep[0], prep[1], cancelled=cancelled, prompt=prompt, max_tokens=420) if prep else ""
+                else:
+                    raw = ""
+                ans = _clean_model_text(raw)
+                if ans:
+                    return _localize_english(ans, language, self.translate), True
+            except Exception as e:
+                logging.warning(f"Local LLM section summary failed; using structured fallback: {e!r}")
+
+        # Detailed UIA fallback (richer than the one-sentence high-level Ctrl+Alt+D overview)
+        details: List[str] = [f"Section {sec.index} is the {sec.title} at the {sec.position}."]
+        if sec.selected:
+            details.append(f"Currently selected: {sec.selected}.")
+        if sec.items:
+            shown = ", ".join(sec.items[:10])
+            more = f", plus {len(sec.items) - 10} more" if len(sec.items) > 10 else ""
+            details.append(f"It lists {len(sec.items)} items, including: {shown}{more}.")
+        if sec.text and not sec.items:
+            sents = _split_sentences([sec.text])
+            preview = " ".join(sents[:3]) if sents else sec.text[:400]
+            details.append(f"It contains {len(sents)} sentence{'s' if len(sents) != 1 else ''}. Opening details: {preview}")
+        if sec.controls:
+            fields = [c for c in sec.controls if c.kind in ("input", "checkbox", "radio", "combobox")]
+            btns = [c for c in sec.controls if c.kind == "button" and c.enabled]
+            if fields:
+                details.append("Editable fields: " + ", ".join(c.name or c.kind for c in fields[:8]) + ".")
+            if btns:
+                details.append("Clickable buttons: " + ", ".join(c.name for c in btns[:8]) + ".")
+        if sec.images:
+            details.append(f"It includes {len(sec.images)} image{'s' if len(sec.images) != 1 else ''}.")
+        return _localize_english(" ".join(details), language, self.translate), True
+
+    def describe_section_images(
+        self,
+        snapshot: WindowSnapshot,
+        section_num: int,
+        language: str = LANG_EN,
+        cancelled: Callable[[], bool] = lambda: False,
+    ) -> Tuple[str, bool]:
+        """Describe every image / photo / diagram in numbered section ``section_num``."""
+        language = norm_lang(language)
+        sec, total = self.resolve_section(snapshot, section_num)
+        if sec is None:
+            msg = f"There are only {total} sections in this window." if total else "There are no sections in this window."
+            return _localize_english(msg, language, self.translate), False
+
+        imgs = list(sec.images)
+        descriptions: List[str] = []
+        if imgs and self._image_describer is not None and self._screen_capture is not None:
+            for idx_im, im in enumerate(imgs, 1):
+                if cancelled():
+                    break
+                data = self._screen_capture(im.screen_image)
+                if not data:
+                    continue
+                img_obj = make_image(data, "window", im.name)
+                if img_obj is None:
+                    continue
+                res = self._image_describer.describe(img_obj, allow_engine=True, cancelled=cancelled, language=language)
+                if res and res.text:
+                    prefix = (
+                        f"תמונה {idx_im}: " if language == LANG_HE else f"Image {idx_im}: "
+                    ) if len(imgs) > 1 else ""
+                    descriptions.append(f"{prefix}{res.text}")
+        if descriptions:
+            return " ".join(descriptions), True
+
+        # Fallback: if section has no UIA Image elements (e.g. inline SVG/canvas diagram) but we
+        # have a screenshot + local vision model, ask Qwen to describe any images in that section.
+        model = self._vision_model()
+        if model is not None and snapshot.screenshot:
+            try:
+                img_obj = make_image(snapshot.screenshot, "window")
+                prep = prepare_for_upload(img_obj, max_edge=1024 if getattr(model, "device", "cpu") == "cuda" else 768, upscale_below=0) if img_obj else None
+                if prep is not None:
+                    prompt = (
+                        f"Look ONLY at Section {sec.index} ({sec.title}, at the {sec.position}) of this window. "
+                        "Describe every image, photo, chart, or diagram visible in that section in detail. "
+                        "If there are no images, photos, or diagrams in that section, reply ONLY with: "
+                        "'There are no images in this section.'"
+                    )
+                    raw = model.describe_raw(prep[0], prep[1], cancelled=cancelled, prompt=prompt, max_tokens=450)
+                    ans = _clean_model_text(raw)
+                    if ans:
+                        return _localize_english(ans, language, self.translate), True
+            except Exception as e:
+                logging.warning(f"Vision fallback for section images failed: {e!r}")
+
+        msg = f"There are no visible images in section {sec.index}."
+        return _localize_english(msg, language, self.translate), False
+
+    # ------------------------------------------------------------------ Text editing & close-word guesses
+    def correct_spelling(
+        self,
+        text: str,
+        cancelled: Callable[[], bool] = lambda: False,
+    ) -> Tuple[Optional[str], str]:
+        """Correct spelling errors in ``text`` in its OWN language (independent of keyboard state).
+        Returns ``(corrected_text, error_code)``."""
+        if not (text or "").strip():
+            return None, "empty"
+        text_lang = detect_text_language(text) or LANG_EN
+        lang_name = "Hebrew" if text_lang == LANG_HE else "English"
+        model = self._vision_model()
+        if model is None:
+            return None, "no_llm"
+        chat_fn = getattr(model, "chat_text", None)
+        if not callable(chat_fn):
+            return None, "no_llm"
+        try:
+            prompt = SPELLING_CORRECTION_PROMPT.format(lang_name=lang_name, text=text)
+            raw = chat_fn(prompt, cancelled=cancelled, max_tokens=max(256, len(text) + 128))
+            cleaned = _clean_model_text(raw).strip("\"'")
+            if cleaned:
+                return cleaned, ""
+        except Exception as e:
+            logging.warning(f"Spelling correction failed: {e!r}")
+        return None, "failed"
+
+    def improve_wording(
+        self,
+        text: str,
+        cancelled: Callable[[], bool] = lambda: False,
+    ) -> Tuple[Optional[str], str]:
+        """Improve wording of ``text`` in its OWN language (independent of keyboard state).
+        Returns ``(improved_text, error_code)``."""
+        if not (text or "").strip():
+            return None, "empty"
+        text_lang = detect_text_language(text) or LANG_EN
+        lang_name = "Hebrew" if text_lang == LANG_HE else "English"
+        model = self._vision_model()
+        if model is None:
+            return None, "no_llm"
+        chat_fn = getattr(model, "chat_text", None)
+        if not callable(chat_fn):
+            return None, "no_llm"
+        try:
+            prompt = IMPROVE_WORDING_PROMPT.format(lang_name=lang_name, text=text)
+            raw = chat_fn(prompt, cancelled=cancelled, max_tokens=max(256, len(text) + 180))
+            cleaned = _clean_model_text(raw).strip("\"'")
+            if cleaned:
+                return cleaned, ""
+        except Exception as e:
+            logging.warning(f"Improve wording failed: {e!r}")
+        return None, "failed"
+
+    def suggest_word_guesses(
+        self,
+        heard_text: str,
+        language: str = LANG_EN,
+        cancelled: Callable[[], bool] = lambda: False,
+    ) -> List[str]:
+        """Return at most 2 close, reasonable replacement guesses for an uncertain dictated word/phrase."""
+        heard = (heard_text or "").strip()
+        if not heard:
+            return []
+        lang = norm_lang(language)
+        lang_name = "Hebrew" if lang == LANG_HE else "English"
+        guesses: List[str] = []
+        model = self._vision_model()
+        chat_fn = getattr(model, "chat_text", None) if model is not None else None
+        if callable(chat_fn):
+            try:
+                from src.diagram_model import final_answer
+
+                prompt = WORD_GUESS_PROMPT.format(lang_name=lang_name, text=heard)
+                raw = final_answer(chat_fn(prompt, cancelled=cancelled, max_tokens=100))
+                for line in (raw or "").splitlines():
+                    cand = re.sub(r"^\s*(?:\d+[.)]\s*|[-•*]\s*)", "", line).strip().strip("\"'״׳")
+                    if cand and cand.lower() != heard.lower() and cand not in guesses:
+                        guesses.append(cand)
+                        if len(guesses) >= 2:
+                            break
+            except Exception as e:
+                logging.debug(f"Close-word guess generation failed: {e!r}")
+        return guesses[:2]
+
+    def guess_unclear_command(
+        self,
+        snapshot: WindowSnapshot,
+        raw_instruction: str,
+        language: str = LANG_EN,
+    ) -> Optional[Tuple[dict, str]]:
+        """Best-effort guess for an ambiguous/partial command so the service can ask for explicit
+        confirmation before ever executing a guess. Returns ``(action_dict, confirm_question)`` or None."""
+        q = (raw_instruction or "").strip()
+        if not q:
+            return None
+        lang = norm_lang(language)
+        secs = self.get_sections(snapshot)
+        if not secs:
+            return None
+        low = q.lower()
+        # Look for a bare number or ordinal when user omitted 'section' (e.g. "read 2", "summarize 3")
+        idx = _parse_index(q)
+        if idx is not None and (idx == -1 or 1 <= idx <= len(secs)):
+            target_sec = secs[-1] if idx == -1 else secs[idx - 1]
+            if _TRANSLATE_CMD_RE.search(q):
+                t_lang = LANG_HE if _TO_HEBREW_RE.search(q) else (LANG_EN if _TO_ENGLISH_RE.search(q) else None)
+                act = {"action": "translate", "section": target_sec.index, "target_lang": t_lang}
+                desc_en = f"translate section {target_sec.index}"
+                desc_he = f"לתרגם את סעיף {target_sec.index}"
+            elif _SUMMARIZE_RE.search(q):
+                act = {"action": "summarize", "section": target_sec.index}
+                desc_en = f"summarize section {target_sec.index}"
+                desc_he = f"לסכם את סעיף {target_sec.index}"
+            elif _IMAGE_RE.search(q):
+                act = {"action": "describe_images", "section": target_sec.index}
+                desc_en = f"describe the images in section {target_sec.index}"
+                desc_he = f"לתאר את התמונות בסעיף {target_sec.index}"
+            elif _FOCUS_CMD_RE.search(q):
+                act = {"action": "focus", "section": target_sec.index}
+                desc_en = f"focus section {target_sec.index}"
+                desc_he = f"להתמקד בסעיף {target_sec.index}"
+            elif _READ_RE.search(q) or len(low.split()) <= 3:
+                act = {"action": "read", "section": target_sec.index}
+                desc_en = f"read section {target_sec.index}"
+                desc_he = f"להקריא את סעיף {target_sec.index}"
+            else:
+                return None
+            prompt = (
+                f"לא בטוח שהבנתי — התכוונת {desc_he}? אמור כן או לא."
+                if lang == LANG_HE
+                else f"I'm not sure — did you mean to {desc_en}? Say yes or no."
+            )
+            return act, prompt
+        # Bare "summarize" / "translate" without specifying which section
+        if _SUMMARIZE_RE.search(q) and len(low.split()) <= 3:
+            main_sec = next((s for s in secs if s.kind in ("document", "editor")), secs[0])
+            act = {"action": "summarize", "section": main_sec.index}
+            prompt = (
+                f"לא בטוח איזה סעיף התכוונת — לסכם את סעיף {main_sec.index} ({main_sec.title})? אמור כן או לא."
+                if lang == LANG_HE
+                else f"I'm not sure which section you meant — summarize section {main_sec.index} ({main_sec.title})? Say yes or no."
+            )
+            return act, prompt
+        return None
 
     # ------------------------------------------------------------------ Ctrl+Alt+L (read-only)
     def answer_request(
@@ -384,6 +861,25 @@ class WindowAssistant:
         # 0. Explicit request to re-describe the whole window -> reuse describe_window
         if _WINDOW_OVERVIEW_Q_RE.search(q):
             return self.describe_window(snapshot, language=language, cancelled=cancelled)
+
+        # 0.5. Direct numbered section commands (read/translate/summarize/describe images)
+        sec_cmd = parse_section_command(raw_q)
+        if sec_cmd is not None:
+            act = sec_cmd["action"]
+            sec_num = sec_cmd["section"]
+            if act == "read":
+                txt, _ok = self.read_section(snapshot, sec_num, language=language)
+                return txt
+            if act == "translate":
+                t_lang = sec_cmd.get("target_lang") or language
+                txt, _ok = self.translate_section(snapshot, sec_num, target_lang=t_lang, notice_lang=language)
+                return txt
+            if act == "summarize":
+                txt, _ok = self.summarize_section(snapshot, sec_num, language=language, cancelled=cancelled)
+                return txt
+            if act == "describe_images":
+                txt, _ok = self.describe_section_images(snapshot, sec_num, language=language, cancelled=cancelled)
+                return txt
 
         # 1. Image / picture / diagram description request inside the focused window
         if _IMAGE_RE.search(q) and not _COUNT_RE.search(q):

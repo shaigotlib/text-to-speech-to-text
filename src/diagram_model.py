@@ -415,6 +415,23 @@ class DiagramModel:
             finally:
                 self._arm_idle_timer()
 
+    def chat_text(self, prompt: str, cancelled: Callable[[], bool] = lambda: False,
+                  max_tokens: int = 400, stop: Optional[List[str]] = None) -> str:
+        """Text-only local chat request using the same loopback llama-server (used for section
+        summarization, spelling correction, wording improvement, and close-word guesses)."""
+        with self._lock:
+            self._cancel_idle_timer()
+            try:
+                server = self.ensure_server(cancelled)
+                t0 = time.perf_counter()
+                content = [{"type": "text", "text": prompt}]
+                response = server.chat(content, timeout=REQUEST_TIMEOUT_S, max_tokens=max_tokens,
+                                       cancelled=cancelled, stop=stop)
+                logging.info(f"Diagram model text chat ({self.device}) answered in {time.perf_counter() - t0:.1f}s.")
+                return response_text(response)
+            finally:
+                self._arm_idle_timer()
+
     def _cancel_idle_timer(self) -> None:
         if self._idle_timer is not None:
             self._idle_timer.cancel()

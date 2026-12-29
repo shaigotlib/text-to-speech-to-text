@@ -2,10 +2,13 @@
 rem Read Aloud Background Launcher
 echo ========================================================
 echo  Starting Read Aloud Desktop Utility in the background
-echo  Hotkeys:
+echo  Hotkeys (configurable in spech-to-text.cng):
 echo    Read / Stop:          Ctrl + Alt + R
 echo    Translate and read:   Ctrl + Alt + T
-echo    Pause / Resume:       Ctrl + Alt + Space
+echo    Describe Window:      Ctrl + Alt + D
+echo    Voice Listen:         Ctrl + Alt + L
+echo    Navigate Links:       Ctrl + Alt + N
+echo    Pause / Resume:       Ctrl + Alt + Enter
 echo    Speed Up / Down:      Ctrl + Alt + Up / Down
 echo    Skip Word Next:       Ctrl + Alt + Right
 echo    Move Back Word:       Ctrl + Alt + Left

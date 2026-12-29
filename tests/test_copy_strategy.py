@@ -35,6 +35,8 @@ class TestClassifyHost(unittest.TestCase):
         cases = [
             ("CASCADIA_HOSTING_WINDOW_CLASS", "WindowsTerminal.exe", HOST_TERMINAL),
             ("ConsoleWindowClass", "conhost.exe", HOST_TERMINAL),
+            ("ConsoleWindowClass", "powershell.exe", HOST_TERMINAL),
+            ("ConsoleWindowClass", "pwsh.exe", HOST_TERMINAL),
             ("PseudoConsoleWindow", "", HOST_TERMINAL),
             ("mintty", "mintty.exe", HOST_TERMINAL),
             ("VirtualConsoleClass", "ConEmu64.exe", HOST_TERMINAL),
@@ -107,6 +109,62 @@ class TestCaptureKeys(unittest.TestCase):
         cap.get_selected_text(timeout_ms=120)
         self.assertEqual(sent, [COPY_CTRL_INSERT])
 
+    def test_windows_terminal_direct_uia_selection_reads_powershell_without_keys(self):
+        cb = FakeClipboard({CF_UNICODETEXT: utf16z("previous clipboard")})
+        sent = []
+        cap = TextCapturer(clipboard_api=cb, uia_selection_fn=lambda hwnd: "Get-Process | Select-Object Name")
+        cap.send_copy_keys = lambda combo: sent.append(combo)
+        cap.release_hotkey_keys = lambda: None
+        cap.get_foreground_window_info = lambda: (777, "CASCADIA_HOSTING_WINDOW_CLASS", "Windows PowerShell")
+        cap.get_foreground_process_name = lambda hwnd: "WindowsTerminal.exe"
+        self.assertEqual(cap.get_selected_text(timeout_ms=200), "Get-Process | Select-Object Name")
+        self.assertEqual(sent, [])  # zero keystrokes sent when UIA selection succeeds
+        self.assertEqual(cb.data, {CF_UNICODETEXT: utf16z("previous clipboard")})
+
+    def test_windows_terminal_falls_back_to_ctrl_shift_c_when_ctrl_insert_fails(self):
+        cap, _, sent = make_capturer(
+            "CASCADIA_HOSTING_WINDOW_CLASS", "WindowsTerminal.exe", "powershell output line", {COPY_CTRL_SHIFT_C}
+        )
+        with mock.patch("src.text_capturer.windows_terminal_copy_on_select", return_value=False):
+            self.assertEqual(cap.get_selected_text(timeout_ms=250), "powershell output line")
+        self.assertEqual(sent, [COPY_CTRL_INSERT, COPY_CTRL_SHIFT_C])
+        self.assertNotIn(COPY_CTRL_C, sent)
+
+    def test_claude_code_osc52_fresh_terminal_clipboard_selection_is_read(self):
+        from src.clipboard_watch import ClipboardImageWatcher
+
+        seq, now, fg = [10], [1000.0], [500]
+        watcher = ClipboardImageWatcher(
+            sequence=lambda: seq[0],
+            has_image=lambda: False,
+            has_text=lambda: True,
+            foreground_hwnd=lambda: fg[0],
+            clock=lambda: now[0],
+        )
+        watcher.poll()  # baseline before user selects anything
+
+        # 1) Claude Code running in Windows Terminal (hwnd=500) pushes drag-selection via OSC 52
+        cb = FakeClipboard({CF_UNICODETEXT: utf16z("Claude Code selected answer")})
+        seq[0] += 1  # clipboard changed while hwnd=500 was foreground!
+        cap = TextCapturer(clipboard_api=cb, uia_selection_fn=lambda h: "")
+        cap.clipboard_watcher = watcher
+        cap.send_copy_keys = lambda combo: None  # native Ctrl+Insert/Ctrl+Shift+C copy nothing in TUI
+        cap.release_hotkey_keys = lambda: None
+        cap.get_foreground_window_info = lambda: (500, "CASCADIA_HOSTING_WINDOW_CLASS", "✳ Claude Code")
+        cap.get_foreground_process_name = lambda hwnd: "WindowsTerminal.exe"
+        with mock.patch("src.text_capturer.windows_terminal_copy_on_select", return_value=False):
+            self.assertEqual(cap.get_selected_text(timeout_ms=100), "Claude Code selected answer")
+        self.assertIsNone(cap.last_capture_issue)
+
+        # 2) Clipboard text that came from a DIFFERENT window (Chrome, hwnd=999) is NOT read in terminal
+        fg[0] = 999
+        seq[0] += 1
+        cb.data = {CF_UNICODETEXT: utf16z("stale chrome copy")}
+        watcher.poll()
+        with mock.patch("src.text_capturer.windows_terminal_copy_on_select", return_value=False):
+            self.assertEqual(cap.get_selected_text(timeout_ms=100), "")
+        self.assertEqual(cap.last_capture_issue, CAPTURE_ISSUE_NOTHING_COPIED)
+
     def test_normal_apps_keep_ctrl_c(self):
         cap, _, sent = make_capturer("Notepad", "Notepad.exe", "notepad text", {COPY_CTRL_C})
         self.assertEqual(cap.get_selected_text(timeout_ms=200), "notepad text")
@@ -166,6 +224,32 @@ class TestRawKeyEvents(unittest.TestCase):
         self.assertNotIn(0x43, downs)
         ups = [c.args[0] for c in rec.keybd_event.call_args_list if c.args[2] & 0x2]
         self.assertIn(0x54, ups)  # releases the T of Ctrl+Alt+T too
+
+    def test_release_hotkey_keys_releases_only_held_modifiers_in_safe_order(self):
+        cap = TextCapturer(clipboard_api=FakeClipboard())
+        rec = mock.MagicMock()
+        # Simulate Left Ctrl (0xA2) and Left Alt (0xA4) physically held, nothing else
+        rec.GetAsyncKeyState.side_effect = lambda vk: 0x8000 if vk in (0xA2, 0xA4) else 0
+        cap._user32 = rec
+        cap.release_hotkey_keys()
+        ups = [c.args[0] for c in rec.keybd_event.call_args_list if c.args[2] & 0x2]
+        # Only LAlt then LCtrl released — never spurious RAlt/VK_MENU/R/T
+        self.assertEqual(ups, [0xA4, 0xA2])
+
+    def test_insert_and_replace_text_preserves_clipboard_and_sends_ctrl_v(self):
+        cb = FakeClipboard({CF_UNICODETEXT: utf16z("original clipboard")})
+        cap = TextCapturer(clipboard_api=cb)
+        pasted = []
+        cap.release_hotkey_keys = lambda: None
+
+        def fake_paste():
+            pasted.append(cap.get_clipboard_text())
+
+        cap.send_paste_keys = fake_paste
+        ok = cap.replace_selected_text("שלום עולם")
+        self.assertTrue(ok)
+        self.assertEqual(pasted, ["שלום עולם"])
+        self.assertEqual(cb.data, {CF_UNICODETEXT: utf16z("original clipboard")})
 
 
 class TestSpokenNotice(unittest.TestCase):
