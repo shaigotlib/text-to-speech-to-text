@@ -77,7 +77,7 @@ cd TextToSpeech
    - If the connection drops, re-run `install.bat`: partial downloads **resume automatically**.
    - If a component fails to install, any component that depends on it (for example `diagram-reading-cuda` when `diagram-reading` fails) is automatically skipped, and the rest of the app still installs cleanly.
 5. **Diagram reading self-test** (when `diagram-reading` is installed): Runs a bundled 9-arrow test flowchart through each installed runtime (NVIDIA GPU first, then CPU) and saves the verified device choice to `%LOCALAPPDATA%\TextToSpeech\diagram\selftest.json`. If the GPU produces inaccurate arrows while the CPU passes, CPU is pinned automatically until the NVIDIA driver updates.
-6. **Deploy & Auto-Start:** Copies the app to `%LOCALAPPDATA%\ReadAloudTTS`, creates one Startup-folder shortcut (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\ReadAloudTTS.lnk`), removes any duplicate legacy `HKCU\...\Run` entry or legacy `edge-tts` package from older versions, and records everything created or added in `%LOCALAPPDATA%\TextToSpeech\install-state.json`.
+6. **Deploy, Shortcuts Config & Auto-Start:** Copies the app to `%LOCALAPPDATA%\ReadAloudTTS`, creates or safely merges the JSON keyboard-shortcut configuration file **`%LOCALAPPDATA%\ReadAloudTTS\spech-to-text.cng`**, creates one Startup-folder shortcut (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\ReadAloudTTS.lnk`), removes any duplicate legacy `HKCU\...\Run` entry or legacy `edge-tts` package from older versions, and records everything created or added in `%LOCALAPPDATA%\TextToSpeech\install-state.json`.
 7. **Restart service:** Stops any running instance cleanly and starts the updated background utility via `pythonw.exe`.
 
 ---
@@ -85,6 +85,10 @@ cd TextToSpeech
 ## 4. Upgrading, Repairing & Unattended Installs
 
 - **Add components or upgrade later:** Re-run `install.bat`. Already-installed components are detected and skipped (declining a prompt never removes an installed component).
+- **Keyboard shortcuts preservation & migration (`spech-to-text.cng`):** On re-install over an existing `%LOCALAPPDATA%\ReadAloudTTS\spech-to-text.cng`:
+  - Your custom shortcut edits are **never overwritten** — only newly introduced shortcuts are added if missing.
+  - If a new version updates a default shortcut (for example, `pause_resume` changing from `ctrl+alt+space` to `ctrl+alt+enter`), the installer applies the update automatically **only when your file still has the old default** and prints a `[NOTE]` during installation. If you already changed that shortcut to a custom binding, it is left untouched.
+  - If an added or updated default shortcut conflicts with a shortcut you already assigned to another command, the installer preserves your settings and displays a prominent **`KEYBOARD SHORTCUT CONFIGURATION CONFLICT DETECTED`** warning message explaining how to resolve it in `spech-to-text.cng`.
 - **Verify & repair model files:** Run `install.bat -Repair` (or `.\install.ps1 -Repair`) to re-check every installed model file against its SHA-256 checksum and reinstall anything corrupted.
 - **Unattended installation flags:**
   - `.\install.ps1 -NonInteractive` — approves required prerequisites only and **never downloads optional components**.

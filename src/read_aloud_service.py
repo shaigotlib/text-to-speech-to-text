@@ -24,6 +24,7 @@ from src.hotkey_manager import (
     MOD_CONTROL,
     MOD_ALT,
     MOD_SHIFT,
+    VK_RETURN,
     VK_SPACE,
     VK_UP,
     VK_DOWN,
@@ -31,6 +32,12 @@ from src.hotkey_manager import (
     VK_RIGHT,
     VK_OEM_5,
     VK_OEM_102,
+)
+from src.shortcut_config import (
+    DEFAULT_SHORTCUTS,
+    format_shortcut_display,
+    load_shortcuts_config,
+    parse_shortcut,
 )
 
 HOTKEY_ID_READ = 1001
@@ -888,7 +895,7 @@ class ReadAloudService:
     - Ctrl + Alt + R     : Read highlighted text aloud / Stop speech
     - Ctrl + Alt + T     : Translate highlighted text into the keyboard language and read it
                            (text already in the keyboard language is read as-is)
-    - Ctrl + Alt + Space : Pause / Resume ongoing speech
+    - Ctrl + Alt + Enter : Pause / Resume ongoing speech
     - Ctrl + Alt + Up    : Increase speech speed (+1, max 10)
     - Ctrl + Alt + Down  : Decrease speech speed (-1, min -10)
     - Ctrl + Alt + Right : Skip one word forward (accumulates on sequence of clicks)
@@ -926,10 +933,19 @@ class ReadAloudService:
         browser_nav_fn: Optional[Callable[[int, str], bool]] = None,
         browser_scroll_fn: Optional[Callable[..., bool]] = None,
         browser_select_fn: Optional[Callable[[int, str], object]] = None,
+        shortcuts_config: Optional[dict] = None,
+        shortcuts_path: str = "",
     ):
         self.engine = engine or SpeechEngine()
         self.capturer = capturer or TextCapturer()
         self.hotkey_mgr = hotkey_mgr or HotkeyManager()
+        if shortcuts_config is not None:
+            self._shortcuts: dict = dict(DEFAULT_SHORTCUTS)
+            for k, v in shortcuts_config.items():
+                if k in self._shortcuts and isinstance(v, str) and parse_shortcut(v) is not None:
+                    self._shortcuts[k] = v
+        else:
+            self._shortcuts = load_shortcuts_config(shortcuts_path)
         self._translator = translator
         self._image_describer = image_describer
         # On-screen images (UI Automation) and clipboard freshness: only real by default with the
@@ -1040,72 +1056,42 @@ class ReadAloudService:
                     except Exception:
                         pass
 
+    def _shortcut_binding(self, action: str) -> tuple:
+        """Return ``(modifiers, (vk_code, ...))`` for ``action`` from `spech-to-text.cng`
+        (falling back to the built-in default if invalid)."""
+        combo = self._shortcuts.get(action, DEFAULT_SHORTCUTS[action])
+        parsed = parse_shortcut(combo)
+        if parsed is None:
+            parsed = parse_shortcut(DEFAULT_SHORTCUTS[action])
+        return parsed
+
+    def _register_action_hotkey(self, action: str, hotkey_id: int, callback: Callable) -> None:
+        mods, vks = self._shortcut_binding(action)
+        self.hotkey_mgr.add_hotkey(
+            hotkey_id=hotkey_id,
+            modifiers=mods,
+            vk_code=vks[0],
+            callback=callback,
+        )
+
     def _register_base_hotkeys(self) -> None:
-        """Register the functional read aloud shortcuts."""
-        # 1. Ctrl + Alt + R : Read / Stop
-        self.hotkey_mgr.add_hotkey(
-            hotkey_id=HOTKEY_ID_READ,
-            modifiers=MOD_CONTROL | MOD_ALT,
-            vk_code=ord("R"),
-            callback=self.on_hotkey_pressed,
-        )
-
-        # 2. Ctrl + Alt + Space : Pause / Resume
-        self.hotkey_mgr.add_hotkey(
-            hotkey_id=HOTKEY_ID_PAUSE,
-            modifiers=MOD_CONTROL | MOD_ALT,
-            vk_code=VK_SPACE,
-            callback=self.on_pause_pressed,
-        )
-
-        # 3. Ctrl + Alt + Up : Speed Up
-        self.hotkey_mgr.add_hotkey(
-            hotkey_id=HOTKEY_ID_SPEED_UP,
-            modifiers=MOD_CONTROL | MOD_ALT,
-            vk_code=VK_UP,
-            callback=self.on_speed_up_pressed,
-        )
-
-        # 4. Ctrl + Alt + Down : Speed Down
-        self.hotkey_mgr.add_hotkey(
-            hotkey_id=HOTKEY_ID_SPEED_DOWN,
-            modifiers=MOD_CONTROL | MOD_ALT,
-            vk_code=VK_DOWN,
-            callback=self.on_speed_down_pressed,
-        )
-
-        # 5. Ctrl + Alt + T : Translate and read (conflicts with Word's TM symbol and JetBrains
-        #    "Surround with", so it is released by passthrough mode like the others)
-        self.hotkey_mgr.add_hotkey(
-            hotkey_id=HOTKEY_ID_TRANSLATE,
-            modifiers=MOD_CONTROL | MOD_ALT,
-            vk_code=ord("T"),
-            callback=self.on_translate_pressed,
-        )
-
-        # 6. Ctrl + Alt + D : High-level description of the focused window
-        self.hotkey_mgr.add_hotkey(
-            hotkey_id=HOTKEY_ID_DESCRIBE_WINDOW,
-            modifiers=MOD_CONTROL | MOD_ALT,
-            vk_code=ord("D"),
-            callback=self.on_describe_window_pressed,
-        )
-
-        # 7. Ctrl + Alt + L : Listen for verbal requests about the focused window
-        self.hotkey_mgr.add_hotkey(
-            hotkey_id=HOTKEY_ID_VOICE_LISTEN,
-            modifiers=MOD_CONTROL | MOD_ALT,
-            vk_code=ord("L"),
-            callback=self.on_voice_listen_pressed,
-        )
-
-        # 8. Ctrl + Alt + N : Walk clickable links in focused browser window & click on yes/כן
-        self.hotkey_mgr.add_hotkey(
-            hotkey_id=HOTKEY_ID_NAVIGATE_LINKS,
-            modifiers=MOD_CONTROL | MOD_ALT,
-            vk_code=ord("N"),
-            callback=self.on_navigate_links_pressed,
-        )
+        """Register the functional read aloud shortcuts from spech-to-text.cng."""
+        # 1. Read / Stop (default: Ctrl + Alt + R)
+        self._register_action_hotkey("read", HOTKEY_ID_READ, self.on_hotkey_pressed)
+        # 2. Pause / Resume (default: Ctrl + Alt + Enter)
+        self._register_action_hotkey("pause_resume", HOTKEY_ID_PAUSE, self.on_pause_pressed)
+        # 3. Speed Up (default: Ctrl + Alt + Up)
+        self._register_action_hotkey("speed_up", HOTKEY_ID_SPEED_UP, self.on_speed_up_pressed)
+        # 4. Speed Down (default: Ctrl + Alt + Down)
+        self._register_action_hotkey("speed_down", HOTKEY_ID_SPEED_DOWN, self.on_speed_down_pressed)
+        # 5. Translate and read (default: Ctrl + Alt + T)
+        self._register_action_hotkey("translate", HOTKEY_ID_TRANSLATE, self.on_translate_pressed)
+        # 6. High-level description of the focused window (default: Ctrl + Alt + D)
+        self._register_action_hotkey("describe_window", HOTKEY_ID_DESCRIBE_WINDOW, self.on_describe_window_pressed)
+        # 7. Listen for verbal requests about the focused window (default: Ctrl + Alt + L)
+        self._register_action_hotkey("voice_listen", HOTKEY_ID_VOICE_LISTEN, self.on_voice_listen_pressed)
+        # 8. Walk clickable links in focused browser window (default: Ctrl + Alt + N)
+        self._register_action_hotkey("navigate_links", HOTKEY_ID_NAVIGATE_LINKS, self.on_navigate_links_pressed)
 
     def _unregister_functional_hotkeys(self) -> None:
         """Unregister functional shortcuts so the active app receives them."""
@@ -1119,21 +1105,11 @@ class ReadAloudService:
         self.hotkey_mgr.remove_hotkey(HOTKEY_ID_NAVIGATE_LINKS)
 
     def _enable_navigation_hotkeys(self) -> None:
-        """Dynamically register Ctrl+Alt+Left and Ctrl+Alt+Right arrow hotkeys while reading."""
+        """Dynamically register word/link/browser navigation hotkeys (default Ctrl+Alt+Left/Right)."""
         if self._nav_hooked:
             return
-        self.hotkey_mgr.add_hotkey(
-            hotkey_id=HOTKEY_ID_SKIP_FORWARD,
-            modifiers=MOD_CONTROL | MOD_ALT,
-            vk_code=VK_RIGHT,
-            callback=self.on_skip_forward_pressed,
-        )
-        self.hotkey_mgr.add_hotkey(
-            hotkey_id=HOTKEY_ID_SKIP_BACKWARD,
-            modifiers=MOD_CONTROL | MOD_ALT,
-            vk_code=VK_LEFT,
-            callback=self.on_skip_backward_pressed,
-        )
+        self._register_action_hotkey("skip_forward", HOTKEY_ID_SKIP_FORWARD, self.on_skip_forward_pressed)
+        self._register_action_hotkey("skip_backward", HOTKEY_ID_SKIP_BACKWARD, self.on_skip_backward_pressed)
         self._nav_hooked = True
         logging.info("Word navigation hotkeys (Ctrl+Alt+Left/Right) activated.")
 
@@ -3696,8 +3672,10 @@ class ReadAloudService:
         return "" if stream.cancelled else (stream.text or "").strip()
 
     def on_pause_pressed(self) -> None:
-        """Triggered whenever user presses Ctrl+Alt+Space (pause / resume)."""
-        logging.info("Hotkey Ctrl+Alt+Space triggered (Pause/Resume).")
+        """Triggered whenever user presses Ctrl+Alt+Enter (or configured pause_resume shortcut)."""
+        logging.info(
+            f"Hotkey {format_shortcut_display(self._shortcuts.get('pause_resume', 'ctrl+alt+enter'))} triggered (Pause/Resume)."
+        )
         if self.engine.is_paused():
             logging.info("Resuming paused speech.")
             self.engine.resume()
@@ -3828,19 +3806,21 @@ class ReadAloudService:
         # Register functional shortcuts (Read, Translate, Pause, SpeedUp, SpeedDown)
         self._register_base_hotkeys()
 
-        # 5. Ctrl + Alt + \ : Toggle Passthrough (Register both US ANSI VK_OEM_5 and ISO VK_OEM_102)
+        # Toggle Passthrough (default: Ctrl + Alt + \, registering both US ANSI VK_OEM_5 and ISO VK_OEM_102)
+        pt_mods, pt_vks = self._shortcut_binding("toggle_passthrough")
         self.hotkey_mgr.add_hotkey(
             hotkey_id=HOTKEY_ID_TOGGLE_PASSTHROUGH_1,
-            modifiers=MOD_CONTROL | MOD_ALT,
-            vk_code=VK_OEM_5,
+            modifiers=pt_mods,
+            vk_code=pt_vks[0],
             callback=self.on_toggle_passthrough_pressed,
         )
-        self.hotkey_mgr.add_hotkey(
-            hotkey_id=HOTKEY_ID_TOGGLE_PASSTHROUGH_2,
-            modifiers=MOD_CONTROL | MOD_ALT,
-            vk_code=VK_OEM_102,
-            callback=self.on_toggle_passthrough_pressed,
-        )
+        if len(pt_vks) > 1:
+            self.hotkey_mgr.add_hotkey(
+                hotkey_id=HOTKEY_ID_TOGGLE_PASSTHROUGH_2,
+                modifiers=pt_mods,
+                vk_code=pt_vks[1],
+                callback=self.on_toggle_passthrough_pressed,
+            )
 
         self.hotkey_mgr.start()
         if self._clipboard_watcher is not None:
@@ -3873,8 +3853,16 @@ class ReadAloudService:
             )
             self._focus_watcher_thread.start()
         logging.info(
-            "ReadAloudService started with hotkeys: Ctrl+Alt+R, Ctrl+Alt+T, Ctrl+Alt+D, Ctrl+Alt+L, Ctrl+Alt+N, "
-            "Ctrl+Alt+Space, Ctrl+Alt+Up, Ctrl+Alt+Down, and Ctrl+Alt+\\ (Passthrough Toggle)."
+            "ReadAloudService started with hotkeys: "
+            f"{format_shortcut_display(self._shortcuts['read'])}, "
+            f"{format_shortcut_display(self._shortcuts['translate'])}, "
+            f"{format_shortcut_display(self._shortcuts['describe_window'])}, "
+            f"{format_shortcut_display(self._shortcuts['voice_listen'])}, "
+            f"{format_shortcut_display(self._shortcuts['navigate_links'])}, "
+            f"{format_shortcut_display(self._shortcuts['pause_resume'])}, "
+            f"{format_shortcut_display(self._shortcuts['speed_up'])}, "
+            f"{format_shortcut_display(self._shortcuts['speed_down'])}, and "
+            f"{format_shortcut_display(self._shortcuts['toggle_passthrough'])} (Passthrough Toggle)."
         )
 
     def _browser_focus_watcher_loop(self, stop_event: threading.Event) -> None:

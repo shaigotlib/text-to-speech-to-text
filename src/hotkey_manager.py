@@ -15,6 +15,7 @@ MOD_WIN = 0x0008
 MOD_NOREPEAT = 0x4000
 
 # Virtual Key Codes
+VK_RETURN = 0x0D
 VK_SPACE = 0x20
 VK_LEFT = 0x25
 VK_UP = 0x26
@@ -41,7 +42,9 @@ WM_USER_REREGISTER_ALL = win32con.WM_USER + 103
 
 def vk_to_key_str(vk_code: int) -> str:
     """Map common VK codes to key names."""
-    if vk_code == VK_SPACE:
+    if vk_code == VK_RETURN:
+        return "enter"
+    elif vk_code == VK_SPACE:
         return "space"
     elif vk_code == VK_LEFT:
         return "left"

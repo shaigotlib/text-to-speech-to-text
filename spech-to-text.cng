@@ -1,0 +1,16 @@
+{
+  "version": 2,
+  "shortcuts": {
+    "read": "ctrl+alt+r",
+    "translate": "ctrl+alt+t",
+    "describe_window": "ctrl+alt+d",
+    "voice_listen": "ctrl+alt+l",
+    "navigate_links": "ctrl+alt+n",
+    "pause_resume": "ctrl+alt+enter",
+    "speed_up": "ctrl+alt+up",
+    "speed_down": "ctrl+alt+down",
+    "skip_forward": "ctrl+alt+right",
+    "skip_backward": "ctrl+alt+left",
+    "toggle_passthrough": "ctrl+alt+\\"
+  }
+}

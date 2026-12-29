@@ -1058,7 +1058,7 @@ class SpeechEngine:
                 if cur is not None:
                     mode = self._mci_query(f"status {cur.alias} mode").lower()
                     # Windows MCI aliases are thread-affine: enforce pause/resume on this owning
-                    # ClipPlayer thread so Ctrl+Alt+Space works reliably every time.
+                    # ClipPlayer thread so Ctrl+Alt+Enter works reliably every time.
                     if self._is_paused:
                         if mode == "playing":
                             self._mci(f"pause {cur.alias}")

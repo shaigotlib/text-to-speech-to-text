@@ -26,7 +26,7 @@ HELP_SECTIONS: Tuple[dict, ...] = (
             "Listening and control: Press Control Alt L to start or stop listening. "
             "Say stop listening to exit, or stay silent for 30 seconds. "
             "Say stop to stop the current speech while staying in listening mode. "
-            "Press Control Alt Space while the tool is talking to pause, press it again to resume from the exact spot, "
+            "Press Control Alt Enter while the tool is talking to pause, press it again to resume from the exact spot, "
             "or speak a new command or question while paused. "
             "Say help please for all voice commands, or help with a topic such as help with write, help with delete, "
             "help with scroll, or help with shortcuts."
@@ -35,7 +35,7 @@ HELP_SECTIONS: Tuple[dict, ...] = (
             "האזנה ושליטה: לחץ קונטרול אלט אל כדי להתחיל או להפסיק האזנה. "
             "אמור הפסק להקשיב כדי לצאת, או המתן 30 שניות בשקט. "
             "אמור עצור כדי להפסיק את ההקראה הנוכחית ולהמשיך להקשיב. "
-            "לחץ קונטרול אלט רווח בזמן שהכלי מדבר כדי להשהות, לחץ שוב כדי להמשיך מאותה נקודה, "
+            "לחץ קונטרול אלט אנטר בזמן שהכלי מדבר כדי להשהות, לחץ שוב כדי להמשיך מאותה נקודה, "
             "או שאל שאלה ואמור פקודה קולית בזמן ההשהיה. "
             "אמור עזרה בבקשה לכל הפקודות הקוליות, או עזרה עם נושא כמו עזרה עם כתיבה, עזרה עם מחיקה, עזרה עם גלילה, או עזרה עם קיצורי מקשים."
         ),
@@ -146,14 +146,14 @@ HELP_SECTIONS: Tuple[dict, ...] = (
             "Reading and playback: Select text and say read, or press Control Alt R. "
             "While reading, you can interrupt by voice and say forward or backward, repeating them like back back back to jump multiple words. "
             "Say faster, fast fast, slower, or slow slow to change reading speed, or say continue to resume paused reading. "
-            "Keyboard shortcuts: Control Alt R reads or stops, Control Alt Space pauses or resumes, "
+            "Keyboard shortcuts: Control Alt R reads or stops, Control Alt Enter pauses or resumes, "
             "Control Alt Up and Down change speed, and Control Alt Left and Right step word by word."
         ),
         "he": (
             "הקראה ושליטה בקריאה: סמן טקסט ואמור קרא או לחץ קונטרול אלט אר. "
             "בזמן הקראה ניתן לקטוע בקול ולומר קדימה או אחורה, ואף לחזור עליהן כמו אחורה אחורה כדי לדלג מספר מילים. "
             "אמור מהר יותר, לאט יותר, או המשך כדי לשנות מהירות או להמשיך מהמקום שנעצר. "
-            "קיצורי מקשים: קונטרול אלט אר מקריא או עוצר, קונטרול אלט רווח משהה או ממשיך, "
+            "קיצורי מקשים: קונטרול אלט אר מקריא או עוצר, קונטרול אלט אנטר משהה או ממשיך, "
             "קונטרול אלט למעלה ולמטה משנים מהירות, וקונטרול אלט שמאלה וימינה מדלגים מילה."
         ),
     },
@@ -238,7 +238,7 @@ HELP_SECTIONS: Tuple[dict, ...] = (
             "Control Alt D describes the focused window in numbered sections. "
             "Control Alt L starts or stops continuous voice listening. "
             "Control Alt N walks clickable links in a focused browser, with Y or yes to click. "
-            "Control Alt Space pauses or resumes speech. "
+            "Control Alt Enter pauses or resumes speech. "
             "Control Alt Up and Down increase or decrease speech speed. "
             "Control Alt Left and Right jump backward or forward by one word while reading, jump links during Control Alt N, "
             "or navigate browser Back and Forward when nothing is selected. "
@@ -251,7 +251,7 @@ HELP_SECTIONS: Tuple[dict, ...] = (
             "קונטרול אלט די מתאר את החלון הפעיל בסעיפים ממוספרים. "
             "קונטרול אלט אל מפעיל או עוצר האזנה קולית רציפה. "
             "קונטרול אלט אן עובר על קישורים לחיצים בדפדפן, עם כ או כן להקלקה. "
-            "קונטרול אלט רווח משהה או ממשיך הקראה. "
+            "קונטרול אלט אנטר משהה או ממשיך הקראה. "
             "קונטרול אלט למעלה ולמטה מגבירים או מאטים את מהירות הדיבור. "
             "קונטרול אלט שמאלה וימינה מדלגים מילה אחורה או קדימה בזמן הקראה, עוברים בין קישורים ב-קונטרול אלט אן, "
             "או חוזרים ומתקדמים בהיסטוריית הדפדפן כשאין טקסט מסומן. "
@@ -265,9 +265,9 @@ def build_full_voice_help(language: str = LANG_EN) -> str:
     """Build a complete, clear spoken guide of all voice commands for 'help please' / 'עזרה בבקשה'."""
     lang = norm_lang(language)
     intro = (
-        "מדריך הפקודות הקוליות. ניתן ללחוץ קונטרול אלט רווח בכל רגע כדי להשהות, ללחוץ שוב להמשך, או לומר עזרה עם נושא מסוים כמו עזרה עם כתיבה או עזרה עם קיצורי מקשים. "
+        "מדריך הפקודות הקוליות. ניתן ללחוץ קונטרול אלט אנטר בכל רגע כדי להשהות, ללחוץ שוב להמשך, או לומר עזרה עם נושא מסוים כמו עזרה עם כתיבה או עזרה עם קיצורי מקשים. "
         if lang == LANG_HE
-        else "Voice commands help. Press Control Alt Space anytime to pause, press it again to continue, or say help with a topic such as help with write, help with delete, help with scroll, or help with shortcuts. "
+        else "Voice commands help. Press Control Alt Enter anytime to pause, press it again to continue, or say help with a topic such as help with write, help with delete, help with scroll, or help with shortcuts. "
     )
     # Include all voice-command sections (shortcuts can be asked via "help with shortcuts" or at the end)
     body = " ".join(sec[lang] for sec in HELP_SECTIONS if sec["key"] != "shortcuts")

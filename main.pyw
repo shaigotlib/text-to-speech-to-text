@@ -1,8 +1,8 @@
 #!/usr/bin/env pythonw
-"""
+r"""
 Read Aloud Desktop Utility (main.pyw)
 Runs quietly in the background without a console window.
-Listens for Ctrl+Alt+R, Ctrl+Alt+T, Ctrl+Alt+D, Ctrl+Alt+L, Ctrl+Alt+Space, Ctrl+Alt+Up, Ctrl+Alt+Down, Ctrl+Alt+Right, Ctrl+Alt+Left, and Ctrl+Alt+\ across any active Windows application.
+Listens for Ctrl+Alt+R, Ctrl+Alt+T, Ctrl+Alt+D, Ctrl+Alt+L, Ctrl+Alt+N, Ctrl+Alt+Enter, Ctrl+Alt+Up, Ctrl+Alt+Down, Ctrl+Alt+Right, Ctrl+Alt+Left, and Ctrl+Alt+\ (configurable in spech-to-text.cng) across any active Windows application.
 Everything (speech, translation, image labels and diagram descriptions) runs locally: the app
 makes no network calls (the optional local model helpers are reached on 127.0.0.1 only).
 """

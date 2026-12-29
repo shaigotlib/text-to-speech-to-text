@@ -2799,7 +2799,7 @@ class TestVerbalSectionsPlaybackAndDictation(unittest.TestCase):
         2) 'new line'/'next line'/'שורה חדשה'/'שורה הבאה' (Shift+Enter in Claude/Chrome vs Enter in Notepad).
         3) 'delete'/'מחק' (sign -> single Backspace, word -> Ctrl+Shift+Left+Backspace).
         4) Literal 'write <command>' / 'כתוב <פקודה>' inside writing mode writes the command text instead of running it.
-        5) 'help please'/'עזרה בבקשה', Ctrl+Alt+Space pause/resume mid-help, and paused 'help with <topic>'
+        5) 'help please'/'עזרה בבקשה', Ctrl+Alt+Enter pause/resume mid-help, and paused 'help with <topic>'
            ('help with write', 'help with delete', 'help with scroll', 'help with shortcuts',
             'help with keyboard shortcuts', 'עזרה עם כתיבה', 'עזרה עם קיצורי מקשים').
         """
@@ -2859,7 +2859,7 @@ class TestVerbalSectionsPlaybackAndDictation(unittest.TestCase):
         self.assertIn("scroll down", answer_help_with("scroll", "en").lower())
 
         # 3) End-to-end Ctrl+Alt+L session testing spacing, new line (Notepad vs Claude), delete,
-        #    literal "write <command>", "help please", Ctrl+Alt+Space pause/resume, and "help with ..."!
+        #    literal "write <command>", "help please", Ctrl+Alt+Enter pause/resume, and "help with ..."!
         snap = self._rich_snapshot()
         inserted = []
         newlines = []
@@ -2912,7 +2912,7 @@ class TestVerbalSectionsPlaybackAndDictation(unittest.TestCase):
             ("delete", "en", EditFocusContext(hwnd=1100, is_editable=True, prev_char=".", process_name="Notepad.exe")),
             ("מחק", "he", EditFocusContext(hwnd=1100, is_editable=True, prev_char="d", process_name="Notepad.exe")),
             ("stop write", "en", EditFocusContext(hwnd=1100, is_editable=True, prev_char=" ", process_name="Notepad.exe")),
-            # Full help -> then simulate Ctrl+Alt+Space pause + resume + pause + "help with shortcuts"!
+            # Full help -> then simulate Ctrl+Alt+Enter pause + resume + pause + "help with shortcuts"!
             ("help please", "en", EditFocusContext(hwnd=1100, is_editable=False)),
             ("help with keyboard shortcuts", "en", EditFocusContext(hwnd=1100, is_editable=False)),
             ("עזרה עם כתיבה", "he", EditFocusContext(hwnd=1100, is_editable=False)),
@@ -2925,7 +2925,7 @@ class TestVerbalSectionsPlaybackAndDictation(unittest.TestCase):
             idx = step[0]
             step[0] += 1
             if idx == 11:
-                # Mid-help: user presses Ctrl+Alt+Space to pause, presses again to resume, then pauses to ask!
+                # Mid-help: user presses Ctrl+Alt+Enter to pause, presses again to resume, then pauses to ask!
                 svc_ref[0].on_pause_pressed()
                 self.assertTrue(paused_flag[0])
                 svc_ref[0].on_pause_pressed()

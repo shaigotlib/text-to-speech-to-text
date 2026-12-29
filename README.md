@@ -47,9 +47,9 @@ For the full component table, unattended flags (`-NonInteractive`, `-Components`
 | **`Ctrl + Alt + R`** | **Read aloud** selected text (and inline images) / **Stop** ongoing speech. With nothing selected: describes the picture under the mouse pointer, reads an **unselectable UI element** under the pointer as selected text, reads a `Win + Shift + S` screenshot from the last minute, or re-reads the previous text. |
 | **`Ctrl + Alt + T`** | **Translate and read** selected text (or an unselectable UI element / picture under the pointer) into your **current keyboard language**. If the selected text is inside an **editable field/editor**, reads the translation aloud and then asks *"Replace the text with the translated text?"* / *"להחליף את הטקסט בתרגום?"* and listens for **2 seconds** (confirm with **"yes"** / **"כן"** or **`y` / `Y` / `כ`**). Pressing again while speaking or preparing **stops** it. |
 | **`Ctrl + Alt + D`** | **Describe focused window** at a high level in your **current keyboard language** using **numbered sections** starting with **`Section 1`** (*"סעיף 1"* in Hebrew) — covering menus, open submenus, toolbars, tabs, navigation/folder trees, email/file lists, main articles/editors, form fields, clickable buttons/links, and visible images — and remembers each section number so you can act on any section directly in `Ctrl + Alt + L`. Press again while speaking to stop. |
-| **`Ctrl + Alt + L`** | **Continuous offline voice control, reading, navigation & dictation** (says *"Listening."* / *"מקשיב."* on start). Supports **numbered section commands** (*read/translate/translate to Hebrew or English/summarize/focus/describe images in/edit in section N*), **playback controls** while reading (*forward/backward* xN, *faster/slower*, *continue*, *describe the focused window*), **context-aware scrolling** (*scroll up/down/left/right* in any app or inner scrollable frame), **form navigation** (*next to edit* / *הבא לערוך*), **dictation & editing** (*write* / *כתוב* with smart pre-caret spacing, *write in Hebrew/English*, *new line* / *שורה חדשה*, *delete* / *מחק*, literal *write &lt;command&gt;* / *כתוב &lt;פקודה&gt;*, *stop write* / *הפסק לכתוב*, low-confidence 3-option word chooser), **selected-text commands** (*read*, *translate* with 2 s confirm, *spelling correction*, *improve wording*), **interactive voice help** (*help please* / *עזרה בבקשה*, *help with &lt;topic&gt;* / *עזרה עם &lt;נושא&gt;* including *help with shortcuts*), and **browser voice controls** (*back/forward*, *select text*). Press `Ctrl + Alt + Space` anytime while talking to pause (press again to resume, or speak a command/question while paused). Press `Ctrl + Alt + L` again or stay silent 30 s to stop (*"Stop listening."* / *"מפסיק להקשיב."*). |
+| **`Ctrl + Alt + L`** | **Continuous offline voice control, reading, navigation & dictation** (says *"Listening."* / *"מקשיב."* on start). Supports **numbered section commands** (*read/translate/translate to Hebrew or English/summarize/focus/describe images in/edit in section N*), **playback controls** while reading (*forward/backward* xN, *faster/slower*, *continue*, *describe the focused window*), **context-aware scrolling** (*scroll up/down/left/right* in any app or inner scrollable frame), **form navigation** (*next to edit* / *הבא לערוך*), **dictation & editing** (*write* / *כתוב* with smart pre-caret spacing, *write in Hebrew/English*, *new line* / *שורה חדשה*, *delete* / *מחק*, literal *write &lt;command&gt;* / *כתוב &lt;פקודה&gt;*, *stop write* / *הפסק לכתוב*, low-confidence 3-option word chooser), **selected-text commands** (*read*, *translate* with 2 s confirm, *spelling correction*, *improve wording*), **interactive voice help** (*help please* / *עזרה בבקשה*, *help with &lt;topic&gt;* / *עזרה עם &lt;נושא&gt;* including *help with shortcuts*), and **browser voice controls** (*back/forward*, *select text*). Press `Ctrl + Alt + Enter` anytime while talking to pause (press again to resume, or speak a command/question while paused). Press `Ctrl + Alt + L` again or stay silent 30 s to stop (*"Stop listening."* / *"מפסיק להקשיב."*). |
 | **`Ctrl + Alt + N`** | **Walk & click browser links** in the focused web browser window (requires `voice-commands`). If text is selected, walks **only the clickable URI links inside the selected text**; if pointing at a link with nothing selected, suggests **that pointed link**; otherwise walks all visible URI links in the page. Reads each link followed by *"Do you want me to click it?"* (Hebrew keyboard: *"אתה רוצה שאקליק על הקישור?"*) and listens for **1 second** — press **`y` / `Y` / `כ`** (recommended, instant) or say **"yes"** (Hebrew keyboard: **"כן"**) to stop reading and click that link; use **`Ctrl + Alt + Left` / `Right`** to re-read the previous link or jump to the next link. Press `Ctrl + Alt + N` again anytime to stop. |
-| **`Ctrl + Alt + Space`** | **Pause / Resume** speech right where it left off. |
+| **`Ctrl + Alt + Enter`** | **Pause / Resume** speech right where it left off. |
 | **`Ctrl + Alt + Up` / `Down`** | **Increase / Decrease** speech speed (`+1` / `-1`, range `-10` to `+10`). |
 | **`Ctrl + Alt + Right` / `Left`** | **While reading:** skip forward / move back one word (rapid clicks accumulate, works in Hebrew, English, and translated speech). **During `Ctrl + Alt + N`:** jump to the next / previous link. **In a focused browser with nothing selected (not reading):** click browser **Go Forward** (`Right`) / **Go Back** (`Left`). Automatically released in IDEs and other apps when not reading. |
 | **`Ctrl + Alt + \`** | **Toggle Passthrough Mode** — releases all tool shortcuts to the focused application (descending tone = passthrough ON; ascending tone = passthrough OFF). |
@@ -112,7 +112,7 @@ Designed to make reading, navigating forms, and writing intuitive and fully hand
     - Silence for **30 seconds** (or saying *"stop listening"* / *"תפסיק להקשיב"* or pressing `Ctrl + Alt + L` again) exits listening mode completely and announces *"Stop listening."* / *"מפסיק להקשיב."*.
   - **Interactive voice help & pause-to-command (`"help please"` / `"help with <topic>"`):**
     - Say **`"help please"`** / **`"עזרה בבקשה"`** to hear a spoken guide of all supported voice commands.
-    - While the tool is talking (during help or any answer), press **`Ctrl + Alt + Space`** to pause: press **`Ctrl + Alt + Space`** again to continue from that exact spot, **or** speak any question or voice command while paused.
+    - While the tool is talking (during help or any answer), press **`Ctrl + Alt + Enter`** to pause: press **`Ctrl + Alt + Enter`** again to continue from that exact spot, **or** speak any question or voice command while paused.
     - Say **`"help with <topic>"`** / **`"עזרה עם <נושא>"`** / **`"עזרה ב<נושא>"`** (anytime or right after pausing `"help please"`), such as **`"help with write"`**, **`"help with delete"`**, **`"help with scroll"`**, **`"help with shortcuts"`**, or **`"help with keyboard shortcuts"`** (`"עזרה עם כתיבה"`, `"עזרה עם מחיקה"`, `"עזרה עם גלילה"`, `"עזרה עם קיצורי מקשים"`), to hear all commands or keyboard shortcuts for that topic.
   - **Unclear / low-confidence word confirmation:** If offline Whisper is not sure about a dictated word/phrase, the tool will **not** type it blindly — it offers **Option 1** (write what it heard anyway) plus **two close options** (Options 2 & 3) and lets you say `1`, `2`, `3`, repeat the word, or `cancel` (`בטל`).
   - **Command vs. text disambiguation:** While writing, if an utterance could be either a command or text you want to write (e.g., *"scroll down"* or *"read section 1"*), the tool asks *"Should I run that as a command, or write it as text? Say command, write, or cancel."* (*"האם לבצע את זה כפקודה או לכתוב את זה כטקסט? אמור פקודה, כתוב, או בטל."*).
@@ -126,7 +126,7 @@ Designed to make reading, navigating forms, and writing intuitive and fully hand
   - **Browser history (`back` / `forward`):** When a web browser is focused during `Ctrl + Alt + L` and **not** actively reading, saying **"back"** / **"אחורה"** or **"forward"** / **"קדימה"** clicks browser **Go Back / Go Forward**. Outside listening mode (not reading, nothing selected), **`Ctrl + Alt + Left`** clicks **Go Back** and **`Ctrl + Alt + Right`** clicks **Go Forward**.
   - **Browser text selection:** During `Ctrl + Alt + L` in a browser, highlight text by instruction — e.g., *"select the text in the main window"*, *"select all"*, *"select the first paragraph"*, *"select paragraphs 2 to 4"*, *"select the second sentence"*, *"select the paragraph about security"*, *"clear selection"* (Hebrew: *"בחר את הטקסט בחלון הראשי"*, *"סמן את הפסקה הראשונה"*, *"בחר הכל"*, *"בטל בחירה"*).
   - **Browser link walker & clicker (`Ctrl + Alt + N`, requires `voice-commands`):** Walks visible URI-backed clickable links in the focused browser — scoped to **selected text** when highlighted, to **the pointed link** when hovering a link, or to the entire visible page otherwise. Asks *"Do you want me to click it?"* / *"אתה רוצה שאקליק על הקישור?"* and listens 1 s — press **`y` / `Y` / `כ`** (recommended, instant) or say **"yes"** / **"כן"** to click; **`Ctrl + Alt + Left` / `Right`** jumps to the previous / next link.
-- **Keyboard controls, barge-in & thinking beep:** All playback shortcuts (`Ctrl + Alt + Space`, `Ctrl + Alt + Up/Down`, `Ctrl + Alt + Left/Right`, `Ctrl + Alt + R`) remain active during `Ctrl + Alt + L`, voice barge-in interrupts ongoing answers, and the soft processing beep plays **only while thinking**.
+- **Keyboard controls, barge-in & thinking beep:** All playback shortcuts (`Ctrl + Alt + Enter`, `Ctrl + Alt + Up/Down`, `Ctrl + Alt + Left/Right`, `Ctrl + Alt + R`) remain active during `Ctrl + Alt + L`, voice barge-in interrupts ongoing answers, and the soft processing beep plays **only while thinking**.
 
 <a id="translate-and-read-ctrl--alt--t"></a>
 ### 🌐 Translate and Read (`Ctrl + Alt + T`)
@@ -170,6 +170,35 @@ Manual management scripts in `%LOCALAPPDATA%\ReadAloudTTS` (or your clone folder
 - **`start.bat`** — start the background utility silently (`pythonw main.pyw`)
 - **`stop.bat`** / **`stop.ps1`** — stop the running instance without removing auto-start
 - **`uninstall.bat`** / **`uninstall.ps1`** — cleanly remove everything the installer added (see [INSTALLATION_GUIDE.md](INSTALLATION_GUIDE.md#6-uninstall))
+
+### Keyboard Shortcuts Configuration (`spech-to-text.cng`)
+
+All keyboard shortcuts used by the utility are defined in the JSON configuration file **`spech-to-text.cng`** (located in `%LOCALAPPDATA%\ReadAloudTTS\spech-to-text.cng`, or in the repository root when running directly from source; overrideable via the `READ_ALOUD_SHORTCUTS_CONFIG` environment variable):
+
+```json
+{
+  "version": 2,
+  "shortcuts": {
+    "read": "ctrl+alt+r",
+    "translate": "ctrl+alt+t",
+    "describe_window": "ctrl+alt+d",
+    "voice_listen": "ctrl+alt+l",
+    "navigate_links": "ctrl+alt+n",
+    "pause_resume": "ctrl+alt+enter",
+    "speed_up": "ctrl+alt+up",
+    "speed_down": "ctrl+alt+down",
+    "skip_forward": "ctrl+alt+right",
+    "skip_backward": "ctrl+alt+left",
+    "toggle_passthrough": "ctrl+alt+\\"
+  }
+}
+```
+
+- **Customizing shortcuts:** Edit any value (supported modifiers: `ctrl`, `alt`, `shift`, `win`; keys: `a`–`z`, `0`–`9`, `f1`–`f12`, `enter`, `space`, `up`, `down`, `left`, `right`, `escape`, `tab`, `\`, and standard punctuation) and restart the app (`stop.bat`, then `start.bat`).
+- **Safe re-install & upgrades:**
+  - Re-installing over an existing `spech-to-text.cng` **never overwrites your custom shortcuts** — it only adds newly introduced actions when needed.
+  - When a new version updates a default shortcut (such as replacing `ctrl+alt+space` with `ctrl+alt+enter` for `pause_resume`), the installer updates it **only if you were still using the old default** and prints a clear **`[NOTE]`** during installation. If you had already customized that shortcut yourself, **no change** is made.
+  - If a newly added or updated default collides with a shortcut you already assigned to another action, the installer **preserves your customization** and displays a prominent **conflict warning** during installation so you can resolve it manually in `spech-to-text.cng`.
 
 ### Optional Settings (`%LOCALAPPDATA%\TextToSpeech\settings.json`)
 
