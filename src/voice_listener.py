@@ -48,7 +48,24 @@ MIN_SPEECH_RMS = 0.005
 BARGE_IN_MIN_RMS = 0.025
 BARGE_IN_CONSECUTIVE_FRAMES = 3
 TTS_TAIL_SETTLE_S = 0.25
+SHORT_CONFIRM_TTS_TAIL_SETTLE_S = 0.08
 NO_SPEECH_PROB_THRESHOLD = 0.60
+
+# Short bilingual confirmation words used by short_confirm=True (both English and Hebrew).
+_SHORT_CONFIRM_WORDS = frozenset({
+    "yes", "yeah", "yep", "yup", "ya", "yah", "sure", "ok", "okay", "confirm", "replace",
+    "no", "nope", "cancel", "keep",
+    "כן", "בטח", "ברור", "נכון", "אוקיי", "אוקי", "אישור", "החלף", "תחליף",
+    "לא", "בטל", "ביטול",
+})
+
+
+def _is_clear_confirm_reply(text: str) -> bool:
+    if not text:
+        return False
+    cleaned = re.sub(r"[\u0591-\u05c7\u200e\u200f\u202a-\u202e\ufeff]", "", text)
+    cleaned = re.sub(r"[^\w\s\u0590-\u05ff]", " ", cleaned.strip().lower())
+    return any(tok in _SHORT_CONFIRM_WORDS for tok in cleaned.split())
 
 # Known Whisper silence/noise hallucinations and polite filler that must never trigger an answer
 # (such as "Thank you." -> "You're welcome! Is there anything else...").
@@ -507,10 +524,20 @@ class WhisperTranscriber:
                 self._model = None
                 logging.info("Offline Whisper STT unloaded to free memory.")
 
-    def transcribe(self, audio: np.ndarray, hint_language: str = "en", force_language: bool = False) -> Tuple[str, str]:
+    def transcribe(
+        self,
+        audio: np.ndarray,
+        hint_language: str = "en",
+        force_language: bool = False,
+        short_confirm: bool = False,
+    ) -> Tuple[str, str]:
         """Transcribe 16 kHz mono float32 ``audio`` -> ``(text, detected_lang)`` ('en' or 'he').
         When ``force_language=True``, decodes directly in ``hint_language`` without auto-detection
-        (faster and far more reliable for single-word confirmations like 'yes' / 'כן')."""
+        (faster and far more reliable for single-word confirmations like 'yes' / 'כן').
+        When ``short_confirm=True``, uses looser single-word thresholds and, if the first
+        bilingual decode is not a clear yes/no reply, runs a fast second decode on the already-
+        encoded audio in the opposite language so both 'yes' and 'כן' are caught reliably regardless
+        of keyboard layout."""
         with self._lock:
             self._cancel_idle()
             try:
@@ -551,40 +578,62 @@ class WhisperTranscriber:
                     except Exception as e:
                         logging.debug(f"Whisper language detection skipped: {e!r}")
 
-                lang_id = self._he_id if lang == "he" else self._en_id
-                prompt = [self._sot, lang_id, self._transcribe_id, self._notimestamps_id]
                 suppress = list(self._config.get("suppress_ids", []))
-                res = self._model.generate(
-                    encoded,
-                    [prompt],
-                    beam_size=1,
-                    max_length=128,
-                    return_scores=True,
-                    return_no_speech_prob=True,
-                    suppress_blank=True,
-                    suppress_tokens=suppress,
-                    no_repeat_ngram_size=3,
-                )
-                no_speech_prob = float(getattr(res[0], "no_speech_prob", 0.0) or 0.0) if res else 0.0
-                tokens = res[0].sequences_ids[0] if res and res[0].sequences_ids else []
-                text = decode_whisper_tokens(tokens, self._vocab, eot_id=self._eot)
-                avg_lp: Optional[float] = None
-                try:
-                    scores = getattr(res[0], "scores", None) if res else None
-                    if scores and len(scores) > 0 and tokens:
-                        avg_lp = float(scores[0]) / max(1, len(tokens))
-                except Exception:
-                    avg_lp = None
+                max_len = 24 if short_confirm else 128
+
+                def _decode_for(target_lang: str):
+                    l_id = self._he_id if target_lang == "he" else self._en_id
+                    p = [self._sot, l_id, self._transcribe_id, self._notimestamps_id]
+                    r = self._model.generate(
+                        encoded,
+                        [p],
+                        beam_size=1,
+                        max_length=max_len,
+                        return_scores=True,
+                        return_no_speech_prob=True,
+                        suppress_blank=True,
+                        suppress_tokens=suppress,
+                        no_repeat_ngram_size=3,
+                    )
+                    nsp = float(getattr(r[0], "no_speech_prob", 0.0) or 0.0) if r else 0.0
+                    toks = r[0].sequences_ids[0] if r and r[0].sequences_ids else []
+                    txt = decode_whisper_tokens(toks, self._vocab, eot_id=self._eot)
+                    lp: Optional[float] = None
+                    try:
+                        sc = getattr(r[0], "scores", None) if r else None
+                        if sc and len(sc) > 0 and toks:
+                            lp = float(sc[0]) / max(1, len(toks))
+                    except Exception:
+                        lp = None
+                    return txt, nsp, lp
+
+                text, no_speech_prob, avg_lp = _decode_for(lang)
+                # Short 1-word confirmations ('yes' / 'כן') often get a higher no_speech_prob
+                # despite an exact transcript; use a looser cutoff for them.
+                nsp_cutoff = 0.85 if (force_language or short_confirm) else NO_SPEECH_PROB_THRESHOLD
+
+                # Bilingual fallback for short confirmations: if the primary language decode did not
+                # yield a clear yes/no word (e.g. Hebrew 'כן' misheard as English 'can'/'ken'), try
+                # the opposite language on the already-encoded features (~25 ms, zero re-encoding).
+                if short_confirm and not force_language and (
+                    no_speech_prob >= nsp_cutoff or not _is_clear_confirm_reply(text)
+                ):
+                    alt_lang = "en" if lang == "he" else "he"
+                    try:
+                        alt_text, alt_nsp, alt_lp = _decode_for(alt_lang)
+                        if alt_nsp < nsp_cutoff and _is_clear_confirm_reply(alt_text):
+                            text, no_speech_prob, avg_lp, lang = alt_text, alt_nsp, alt_lp, alt_lang
+                    except Exception as e:
+                        logging.debug(f"Whisper bilingual confirm fallback failed: {e!r}")
+
                 self.last_avg_logprob = avg_lp
                 # Flag low confidence when average token logprob is poor or non-Latin/non-Hebrew
                 # unexpected glyphs crept into the transcript (common Whisper uncertainty signal).
                 has_alien_script = bool(re.search(r"[\u0400-\u04ff\u0600-\u06ff\u4e00-\u9fff\u3040-\u30ff]", text))
                 self.last_low_confidence = bool(has_alien_script or (avg_lp is not None and avg_lp < -0.75))
                 elapsed = time.perf_counter() - t0
-                # Short 1-word confirmations (force_language=True, e.g. 'yes' / 'כן') often get a
-                # higher no_speech_prob despite an exact transcript; use a looser cutoff for them.
-                nsp_cutoff = 0.85 if force_language else NO_SPEECH_PROB_THRESHOLD
-                if no_speech_prob >= nsp_cutoff or is_whisper_hallucination(text):
+                is_halluc = is_whisper_hallucination(text) and not (short_confirm and _is_clear_confirm_reply(text))
+                if no_speech_prob >= nsp_cutoff or is_halluc:
                     logging.info(
                         f"Whisper ignored noise/hallucination ({lang}, {elapsed:.2f}s, "
                         f"no_speech={no_speech_prob:.2f}): {text!r}"
@@ -659,6 +708,7 @@ class VoiceListener:
         end_silence_s: Optional[float] = None,
         mic=None,
         min_rms: Optional[float] = None,
+        short_confirm: bool = False,
     ) -> ListenResult:
         """Record one spoken utterance from the mic and transcribe it.
         When ``mic`` is passed, reuses the already-open mic stream with zero startup delay.
@@ -681,6 +731,7 @@ class VoiceListener:
                     min_speech_s=min_sp,
                     end_silence_s=end_sil,
                     min_rms=min_rms,
+                    short_confirm=short_confirm,
                 )
             with self._mic_factory() as opened_mic:
                 return self._capture_and_transcribe(
@@ -693,6 +744,7 @@ class VoiceListener:
                     min_speech_s=min_sp,
                     end_silence_s=end_sil,
                     min_rms=min_rms,
+                    short_confirm=short_confirm,
                 )
         except Exception as e:
             logging.error(f"Microphone capture failed: {e!r}")
@@ -712,6 +764,7 @@ class VoiceListener:
         min_speech_s: Optional[float] = None,
         end_silence_s: Optional[float] = None,
         min_rms: Optional[float] = None,
+        short_confirm: bool = False,
     ) -> ListenResult:
         min_sp = self.min_speech_s if min_speech_s is None else min_speech_s
         end_sil = self.end_silence_s if end_silence_s is None else end_silence_s
@@ -779,16 +832,18 @@ class VoiceListener:
 
                 if was_tts:
                     # TTS just finished (or was paused): brief acoustic tail settle before normal VAD.
+                    # Reset ambient noise floor so speaker decay never inflates the post-TTS threshold.
                     was_tts = False
                     barge_in_buf = []
                     tts_noise_samples.clear()
+                    noise_samples.clear()
+                    threshold = floor_rms
                     pre_roll.clear()
                     t_start = now
-                    settle_until = now + TTS_TAIL_SETTLE_S
+                    settle_until = now + (SHORT_CONFIRM_TTS_TAIL_SETTLE_S if short_confirm else TTS_TAIL_SETTLE_S)
                     continue
 
                 if now < settle_until:
-                    noise_samples.append(rms)
                     continue
 
                 if rms >= threshold:
@@ -820,7 +875,8 @@ class VoiceListener:
                 if quiet_dur >= cur_end_sil or speech_dur >= self.max_utterance_s:
                     if voiced_s < min_sp:
                         # Too brief (e.g. a click/cough/tap): discard and keep waiting for real speech
-                        logging.debug(f"Voice VAD discarded brief sound ({voiced_s:.2f}s voiced < {min_sp:.2f}s).")
+                        log_fn = logging.info if short_confirm else logging.debug
+                        log_fn(f"Voice VAD discarded brief sound ({voiced_s:.2f}s voiced < {min_sp:.2f}s).")
                         speaking = False
                         barge_in_utterance = False
                         speech_chunks = []
@@ -835,16 +891,28 @@ class VoiceListener:
                             on_speech_end()
                         except Exception:
                             pass
-                    if force_language:
+                    if force_language or short_confirm:
                         try:
                             text, lang = self.transcriber.transcribe(
-                                audio, hint_language=hint_language, force_language=True
+                                audio,
+                                hint_language=hint_language,
+                                force_language=force_language,
+                                short_confirm=short_confirm,
                             )
                         except TypeError:
-                            text, lang = self.transcriber.transcribe(audio, hint_language=hint_language)
+                            if force_language:
+                                try:
+                                    text, lang = self.transcriber.transcribe(
+                                        audio, hint_language=hint_language, force_language=True
+                                    )
+                                except TypeError:
+                                    text, lang = self.transcriber.transcribe(audio, hint_language=hint_language)
+                            else:
+                                text, lang = self.transcriber.transcribe(audio, hint_language=hint_language)
                     else:
                         text, lang = self.transcriber.transcribe(audio, hint_language=hint_language)
-                    if text and any(ch.isalnum() for ch in text) and not is_whisper_hallucination(text):
+                    is_halluc = is_whisper_hallucination(text) and not (short_confirm and _is_clear_confirm_reply(text))
+                    if text and any(ch.isalnum() for ch in text) and not is_halluc:
                         avg_lp = getattr(self.transcriber, "last_avg_logprob", None)
                         low_conf = bool(getattr(self.transcriber, "last_low_confidence", False))
                         return ListenResult(
@@ -861,7 +929,7 @@ class VoiceListener:
                             pass
                     # If the user interrupted active reading with voice barge-in and we could not
                     # understand what they said, notify caller immediately instead of going silent!
-                    if barge_in_utterance:
+                    if barge_in_utterance and not short_confirm:
                         return ListenResult("unclear", language=lang)
                     # Empty / noise / hallucination: keep listening within remaining silence timeout
                     speaking = False

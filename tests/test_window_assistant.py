@@ -3180,6 +3180,133 @@ class TestVerbalSectionsPlaybackAndDictation(unittest.TestCase):
         self.assertTrue(barged)
         self.assertEqual(res.status, "unclear")
 
+    def test_translate_replace_voice_confirm_yes_and_ken_end_to_end(self):
+        """Verbal 'yes' and Hebrew 'כן' (including crisp 100ms replies right after TTS tail echo)
+        must trigger replacement cleanly via real VoiceListener + pre-opened mic + short_confirm."""
+        import numpy as np
+        from src.read_aloud_service import NOTICE_REPLACED, PROMPT_REPLACE_TRANSLATION, ReadAloudService
+        from src.voice_listener import VoiceListener, WhisperTranscriber
+
+        # 1) Bilingual dual-pass in WhisperTranscriber.transcribe(short_confirm=True):
+        #    English keyboard -> Whisper guesses English 'Can' on Hebrew 'כן', second pass decodes 'כן'!
+        tr = WhisperTranscriber()
+        tr._vocab = ["<|endoftext|>", "<|startoftranscript|>", "<|en|>", "<|he|>", "<|transcribe|>", "<|notimestamps|>", "Can", "כן", "Yes"]
+        tr._eot, tr._sot, tr._en_id, tr._he_id, tr._transcribe_id, tr._notimestamps_id = 0, 1, 2, 3, 4, 5
+        tr._config = {"suppress_ids": []}
+        tr._n_mels = 80
+        tr._mel_filters = np.ones((80, 201), dtype=np.float32)
+
+        fake_model = mock.MagicMock()
+        fake_model.device = "cpu"
+        fake_model.encode.return_value = "ENCODED"
+        fake_model.detect_language.return_value = [[("<|en|>", 0.75), ("<|he|>", 0.25)]]
+
+        class _GenRes:
+            def __init__(self, tok_id, nsp=0.72):
+                self.sequences_ids = [[tok_id]]
+                self.no_speech_prob = nsp
+                self.scores = [-0.2]
+
+        def fake_generate(enc, prompts, **kw):
+            lang_tok = prompts[0][1]
+            if lang_tok == tr._en_id:
+                return [_GenRes(6, nsp=0.72)]  # "Can" with high no_speech_prob
+            return [_GenRes(7, nsp=0.72)]      # "כן" with nsp=0.72 (< 0.85 cutoff!)
+
+        fake_model.generate.side_effect = fake_generate
+        tr._model = fake_model
+
+        with (
+            mock.patch.dict("sys.modules", {"ctranslate2": mock.MagicMock()}),
+            mock.patch("src.voice_listener.decode_whisper_tokens", side_effect=lambda toks, vocab, eot_id=0: vocab[toks[0]]),
+        ):
+            txt, lang = tr.transcribe(np.zeros(1600, dtype=np.float32), hint_language="en", short_confirm=True)
+        self.assertEqual(txt, "כן")
+        self.assertEqual(lang, "he")
+        # Encoded ONCE even though two language decodes ran!
+        self.assertEqual(fake_model.encode.call_count, 1)
+
+        # 2) End-to-end _confirm_replace_editable_translation with real VoiceListener:
+        #    loud speaker echo during TTS tail must NOT inflate threshold, and a crisp 100ms
+        #    spoken 'yes' or 'כן' must immediately replace the selected text!
+        for spoken_reply, reply_lang in (("yes", "en"), ("כן", "he")):
+            fake_now = [0.0]
+            tts_on = [False]
+            # 2 TTS frames (with loud speaker echo), 1 tail echo frame (0.03), then 1 crisp 100ms
+            # voiced frame (0.015), then 5 quiet frames -> triggers transcription!
+            frames = [
+                np.full(1600, 0.025, dtype=np.float32),  # while prompt speaking
+                np.full(1600, 0.025, dtype=np.float32),  # while prompt speaking
+                np.full(1600, 0.030, dtype=np.float32),  # speaker tail during 80ms settle (must be ignored!)
+                np.full(1600, 0.015, dtype=np.float32),  # crisp 100ms spoken 'yes' / 'כן'
+                np.zeros(1600, dtype=np.float32),
+                np.zeros(1600, dtype=np.float32),
+                np.zeros(1600, dtype=np.float32),
+                np.zeros(1600, dtype=np.float32),
+                np.zeros(1600, dtype=np.float32),
+            ]
+            f_idx = [0]
+
+            class _FakeMic:
+                def __enter__(self):
+                    return self
+                def __exit__(self, *a):
+                    pass
+                def read_chunk(self, stop_ev):
+                    if stop_ev.is_set() or f_idx[0] >= len(frames):
+                        return None
+                    i = f_idx[0]
+                    f_idx[0] += 1
+                    fake_now[0] += 0.1
+                    if i >= 2:
+                        tts_on[0] = False
+                    return frames[i]
+
+            mock_tr = mock.MagicMock()
+            mock_tr.is_available.return_value = True
+            mock_tr.last_avg_logprob = -0.1
+            mock_tr.last_low_confidence = False
+            tr_kwargs = []
+            def _fake_tr(audio, **kw):
+                tr_kwargs.append(kw)
+                return (spoken_reply, reply_lang)
+            mock_tr.transcribe.side_effect = _fake_tr
+
+            vl = VoiceListener(
+                transcriber=mock_tr,
+                mic_factory=_FakeMic,
+                silence_timeout_s=5.0,
+                clock=lambda: fake_now[0],
+            )
+            notices = []
+            replaced = []
+            engine = mock.MagicMock()
+            engine.is_speaking.side_effect = lambda: tts_on[0]
+            engine.is_paused.return_value = False
+            engine.has_hebrew_voice.return_value = True
+            def _say_notice(msg):
+                notices.append(msg)
+                if msg in PROMPT_REPLACE_TRANSLATION.values():
+                    tts_on[0] = True
+            engine.say_notice.side_effect = _say_notice
+
+            capturer = mock.MagicMock()
+            capturer.replace_selected_text.side_effect = lambda t: replaced.append(t) or True
+
+            svc = ReadAloudService(
+                engine=engine,
+                capturer=capturer,
+                hotkey_mgr=mock.MagicMock(),
+                feedback_beeps=False,
+                keyboard_language_fn=lambda: "en",
+                voice_listener=vl,
+            )
+            svc._confirm_replace_editable_translation("שלום עולם", "en", timeout_s=2.0)
+
+            self.assertEqual(replaced, ["שלום עולם"], f"Failed for spoken reply {spoken_reply!r}")
+            self.assertIn(NOTICE_REPLACED["en"], notices)
+            self.assertTrue(tr_kwargs and tr_kwargs[0].get("short_confirm") is True)
+
 
 class TestVoiceComponentManifest(unittest.TestCase):
     def test_voice_commands_component_is_pinned(self):
