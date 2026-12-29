@@ -15,7 +15,7 @@ class TrayIcon:
 
     def __init__(
         self,
-        tooltip: str = "Read Aloud (Ctrl+Alt+R)",
+        tooltip: str = "Text To Speech To Text",
         on_exit: Optional[Callable[[], None]] = None,
         on_test_speak: Optional[Callable[[], None]] = None,
         on_speed_change: Optional[Callable[[int], None]] = None,
@@ -72,7 +72,7 @@ class TrayIcon:
     def _show_menu(self):
         menu = win32gui.CreatePopupMenu()
         passthrough = self.is_passthrough_active() if self.is_passthrough_active else False
-        status_label = "Read Aloud (PASSED THROUGH / DISABLED)" if passthrough else "Read Aloud (Ctrl+Alt+R Active)"
+        status_label = "Text To Speech To Text (PASSED THROUGH / DISABLED)" if passthrough else "Text To Speech To Text (Active)"
         win32gui.AppendMenu(menu, win32con.MF_STRING | win32con.MF_GRAYED, 1000, status_label)
         win32gui.AppendMenu(menu, win32con.MF_SEPARATOR, 1001, "")
 

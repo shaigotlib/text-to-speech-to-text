@@ -1,7 +1,8 @@
 #!/usr/bin/env pythonw
 r"""
-Read Aloud Desktop Utility (main.pyw)
-Runs quietly in the background without a console window.
+Text To Speech To Text (main.pyw)
+Runs quietly in the background without a console window, providing offline Read Aloud (Text-to-Speech)
+and Voice Control & Dictation (Speech-to-Text) across any active Windows application.
 Listens for Ctrl+Alt+R, Ctrl+Alt+T, Ctrl+Alt+D, Ctrl+Alt+L, Ctrl+Alt+N, Ctrl+Alt+Enter, Ctrl+Alt+Up, Ctrl+Alt+Down, Ctrl+Alt+Right, Ctrl+Alt+Left, and Ctrl+Alt+\ (configurable in spech-to-text.cng) across any active Windows application.
 Everything (speech, translation, image labels and diagram descriptions) runs locally: the app
 makes no network calls (the optional local model helpers are reached on 127.0.0.1 only).
@@ -42,14 +43,14 @@ def acquire_single_instance_mutex():
     holder exits or crashes, so a crash never blocks the next start)."""
     handle = single_instance.acquire()
     if handle is None:
-        logging.warning("Another instance of Read Aloud is already running. Exiting duplicate.")
+        logging.warning("Another instance of Text To Speech To Text is already running. Exiting duplicate.")
         sys.exit(0)
     return handle
 
 
 def main():
     mutex_handle = acquire_single_instance_mutex()
-    logging.info("Starting Read Aloud Desktop Utility (Ctrl+Alt+R)...")
+    logging.info("Starting Text To Speech To Text (Ctrl+Alt+R / Ctrl+Alt+L)...")
 
     service = ReadAloudService()
     service.start()
@@ -62,8 +63,9 @@ def main():
     def on_test():
         logging.info("Test speech requested from tray menu.")
         service.engine.speak(
-            "Read aloud is active. Select any text and press Control Alt R, or Control Alt T to translate. "
-            "Press Control Alt D to describe the focused window, or Control Alt L for voice requests. "
+            "Text To Speech To Text is active. Select any text and press Control Alt R to read aloud, "
+            "or Control Alt T to translate. Press Control Alt D to describe the focused window, "
+            "or Control Alt L for voice control and dictation. "
             "With nothing selected, point at a picture or unselectable button and press Control Alt R.",
             async_mode=True,
         )
@@ -85,7 +87,7 @@ def main():
         service.on_toggle_passthrough_pressed()
 
     tray = TrayIcon(
-        tooltip="Read Aloud Utility (Ctrl+Alt+R read, Ctrl+Alt+T translate)",
+        tooltip="Text To Speech To Text (Ctrl+Alt+R / Ctrl+Alt+L)",
         on_exit=on_exit,
         on_test_speak=on_test,
         on_speed_change=on_speed_change,

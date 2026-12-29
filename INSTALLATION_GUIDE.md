@@ -1,6 +1,6 @@
-# Read Aloud Desktop Utility — Installation Guide
+# Text To Speech To Text — Installation Guide
 
-Complete reference for installing, upgrading, repairing, verifying, and cleanly uninstalling the **Read Aloud Desktop Utility** on Windows.
+Complete reference for installing, upgrading, repairing, verifying, and cleanly uninstalling **Text To Speech To Text** (offline Read Aloud / Text-to-Speech and Speech-to-Text voice control & dictation) on Windows.
 
 For the full feature overview, shortcuts, privacy details, and known limitations, see **[README.md](README.md)**.
 
@@ -24,19 +24,19 @@ For the full feature overview, shortcuts, privacy details, and known limitations
 Open **PowerShell** (`Win + X` → **Terminal** or **PowerShell**) and run:
 
 ```powershell
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $d = "$env:TEMP\ReadAloudTTS-setup"; Invoke-WebRequest https://github.com/shaigotlib/TextToSpeech/archive/refs/heads/master.zip -OutFile "$d.zip" -UseBasicParsing; Expand-Archive "$d.zip" $d -Force; & "$d\TextToSpeech-master\install.bat"
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $d = "$env:TEMP\ReadAloudTTS-setup"; Invoke-WebRequest https://github.com/shaigotlib/text-to-speech-to-text/archive/refs/heads/master.zip -OutFile "$d.zip" -UseBasicParsing; Expand-Archive "$d.zip" $d -Force; & "$d\text-to-speech-to-text-master\install.bat"
 ```
 
 ### Option B: Download ZIP & Double-Click
 
-1. Download [master.zip](https://github.com/shaigotlib/TextToSpeech/archive/refs/heads/master.zip) and extract it.
+1. Download [master.zip](https://github.com/shaigotlib/text-to-speech-to-text/archive/refs/heads/master.zip) and extract it.
 2. Double-click **`install.bat`**. It automatically bypasses PowerShell's `Restricted` execution policy for the installation process. If Windows SmartScreen appears, click **More info → Run anyway**.
 
 ### Option C: PowerShell (From a Local Folder or Git Clone)
 
 ```powershell
-git clone https://github.com/shaigotlib/TextToSpeech.git
-cd TextToSpeech
+git clone https://github.com/shaigotlib/text-to-speech-to-text.git
+cd text-to-speech-to-text
 .\install.ps1
 ```
 

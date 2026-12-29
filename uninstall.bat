@@ -1,11 +1,11 @@
 @echo off
-rem Read Aloud Desktop Utility - uninstaller.
+rem Text To Speech To Text - uninstaller.
 rem A copy of uninstall.ps1 is run from %TEMP% (and from a %TEMP% working directory) so that
 rem nothing keeps the app folder open while it is deleted. The last command is one line because
 rem this batch file's own folder may be gone once PowerShell returns.
 chcp 65001 >nul
 echo ========================================================
-echo  Read Aloud Desktop Utility - Uninstaller
+echo  Text To Speech To Text - Uninstaller
 echo ========================================================
 echo.
 set "RA_UNINSTALLER=%TEMP%\ReadAloudTTS-uninstall-%RANDOM%%RANDOM%.ps1"

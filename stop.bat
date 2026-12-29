@@ -1,7 +1,7 @@
 @echo off
-rem Read Aloud Desktop Utility - Quick Stop (Without Uninstalling)
+rem Text To Speech To Text - Quick Stop (Without Uninstalling)
 echo ========================================================
-echo  Read Aloud Desktop Utility - Stop
+echo  Text To Speech To Text - Stop
 echo ========================================================
 echo.
 

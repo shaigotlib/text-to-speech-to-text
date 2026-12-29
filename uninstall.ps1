@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Completely uninstalls the Read Aloud utility: everything the installer created or added.
+    Completely uninstalls Text To Speech To Text: everything the installer created or added.
 
 .DESCRIPTION
     Reads the install record %LOCALAPPDATA%\TextToSpeech\install-state.json written by install.ps1
@@ -45,7 +45,7 @@ $env:PIP_DISABLE_PIP_VERSION_CHECK = "1"
 Set-Location -Path $env:TEMP  # never run from inside a folder that is being deleted
 
 Write-Host "=========================================" -ForegroundColor Yellow
-Write-Host " Read Aloud Utility - Uninstall          " -ForegroundColor Yellow
+Write-Host " Text To Speech To Text - Uninstall      " -ForegroundColor Yellow
 Write-Host "=========================================" -ForegroundColor Yellow
 
 $Local = [System.Environment]::GetFolderPath([System.Environment+SpecialFolder]::LocalApplicationData)
@@ -234,6 +234,6 @@ if ($Failures.Count -gt 0) {
     Write-Host "=========================================" -ForegroundColor Yellow
     exit 1
 }
-Write-Host "Uninstall complete: everything the Read Aloud installer added has been removed." -ForegroundColor Green
+Write-Host "Uninstall complete: everything the Text To Speech To Text installer added has been removed." -ForegroundColor Green
 Write-Host "=========================================" -ForegroundColor Yellow
 exit 0
