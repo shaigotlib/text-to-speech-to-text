@@ -1,11 +1,11 @@
 @echo off
-rem Read Aloud Desktop Utility - 1-click installer.
+rem Text To Speech To Text - 1-click installer.
 rem Runs install.ps1 with "-ExecutionPolicy Bypass" for this one process, so it works even where
 rem PowerShell scripts are blocked (Restricted policy). Extra arguments are passed through,
 rem e.g.  install.bat -Components hebrew-voice,translation
 chcp 65001 >nul
 echo ========================================================
-echo  Read Aloud Desktop Utility - Installer
+echo  Text To Speech To Text - Installer
 echo ========================================================
 echo.
 

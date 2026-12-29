@@ -1,10 +1,11 @@
-# Read Aloud Desktop Utility
+# Text To Speech To Text
 
-A lightweight Windows background utility that reads aloud any selected text across your applications whenever you press **`Ctrl + Alt + R`**, translates between Hebrew and English (then reads the translation) with **`Ctrl + Alt + T`**, describes the currently focused window at a high level with **`Ctrl + Alt + D`**, and listens for spoken requests about the focused window with **`Ctrl + Alt + L`**.
+A lightweight, **100% offline** Windows background utility combining **Read Aloud (Text-to-Speech)** and **Voice Control & Dictation (Speech-to-Text)** in English and Hebrew — designed for effortless hands-free reading, navigation, form filling, and writing across all your desktop and web applications.
 
-With nothing selected, pointing the mouse at an **unselectable UI element** (buttons, dropdowns, tabs, menu items, dialog labels, or `user-select: none` controls) reads or translates its text as if it were selected, and pointing at a **picture or diagram** reads its labels or describes it in full (diagrams, photos, and text-heavy flyers/screenshots) in English or Hebrew.
+- **Text-to-Speech (Read Aloud & Screen Understanding):** Press **`Ctrl + Alt + R`** to read aloud selected text (and inline images) in any app, **`Ctrl + Alt + T`** to translate between Hebrew and English and hear the translation, or **`Ctrl + Alt + D`** to hear a numbered high-level overview (`Section 1`, `Section 2`, …) of the focused window. With nothing selected, hovering over an **unselectable UI element** (buttons, dropdowns, tabs, menu items, dialog labels, `user-select: none` controls), a **multi-line preview box** (such as Antigravity's *Implementation Plan* card), or a **picture / diagram** reads or describes it directly in English or Hebrew.
+- **Speech-to-Text (Voice Control, Dictation & Hands-Free Editing):** Press **`Ctrl + Alt + L`** for continuous offline English & Hebrew voice control powered by Whisper — dictate text directly into editors, forms, chat prompt boxes, and terminals (with smart spacing, `new line`, `delete`, literal `write <command>`, and 3-option confirmation for unclear words), edit selected text verbally (`translate`, `spelling correction`, `improve wording` with safe confirmation), jump across form fields (`next to edit`), scroll windows and inner frames, read/translate/summarize numbered window sections, control playback by voice, ask for interactive spoken help (`help please` / `help with <topic>`), or press **`Ctrl + Alt + N`** to walk and click browser links.
 
-Everything runs **100% locally on your computer**: the running app makes **no network calls**.
+Everything runs **100% locally on your computer**: the running app makes **no network calls**, and all keyboard shortcuts are customizable in **`spech-to-text.cng`**.
 
 ---
 
@@ -26,12 +27,12 @@ Everything runs **100% locally on your computer**: the running app makes **no ne
 Copy and paste this into **PowerShell** (no Git or Python needed beforehand; works on a brand-new Windows 10/11 PC even under the default `Restricted` script policy):
 
 ```powershell
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $d = "$env:TEMP\ReadAloudTTS-setup"; Invoke-WebRequest https://github.com/shaigotlib/TextToSpeech/archive/refs/heads/master.zip -OutFile "$d.zip" -UseBasicParsing; Expand-Archive "$d.zip" $d -Force; & "$d\TextToSpeech-master\install.bat"
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $d = "$env:TEMP\ReadAloudTTS-setup"; Invoke-WebRequest https://github.com/shaigotlib/text-to-speech-to-text/archive/refs/heads/master.zip -OutFile "$d.zip" -UseBasicParsing; Expand-Archive "$d.zip" $d -Force; & "$d\text-to-speech-to-text-master\install.bat"
 ```
 
 ### Other Install Options
 
-- **Download ZIP & Double-Click:** Download [master.zip](https://github.com/shaigotlib/TextToSpeech/archive/refs/heads/master.zip), extract it, and double-click **`install.bat`** (if Windows SmartScreen prompts, choose **More info → Run anyway**).
+- **Download ZIP & Double-Click:** Download [master.zip](https://github.com/shaigotlib/text-to-speech-to-text/archive/refs/heads/master.zip), extract it, and double-click **`install.bat`** (if Windows SmartScreen prompts, choose **More info → Run anyway**).
 - **From a Git Clone / PowerShell:** Run `.\install.ps1` (or `powershell -ExecutionPolicy Bypass -File .\install.ps1`).
 
 The installer checks Python 3.10+ (offering a per-user install of Python 3.12.10 if missing, with no administrator rights needed), verifies `pywin32` and Windows SAPI5 voices, offers each optional offline component with its size and license, deploys the app to `%LOCALAPPDATA%\ReadAloudTTS`, creates a single Startup-folder shortcut (`shell:startup`), and launches the utility silently in the background.
@@ -159,7 +160,7 @@ Designed to make reading, navigating forms, and writing intuitive and fully hand
 
 ## ⚙️ System Tray, Scripts & Settings
 
-Right-click the **Read Aloud** icon in the Windows system tray (near the clock) to:
+Right-click the **Text To Speech To Text** icon in the Windows system tray (near the clock) to:
 - **Disable / Enable Hotkeys (Passthrough Mode)** (same as `Ctrl + Alt + \`)
 - **Test Speech**
 - **Speech Speed** (Slower `-3`, Normal `0`, Faster `+3`)

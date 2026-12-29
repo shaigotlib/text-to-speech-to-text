@@ -1,11 +1,11 @@
-# Read Aloud Desktop Utility — Quick-Start Guide (English)
+# Text To Speech To Text — Quick-Start Guide (English)
 
-A lightweight Windows background utility that reads aloud selected text (and inline images) with **`Ctrl + Alt + R`**, translates Hebrew ↔ English and reads the translation with **`Ctrl + Alt + T`**, describes the focused window with **`Ctrl + Alt + D`**, listens for offline voice requests about the focused window with **`Ctrl + Alt + L`**, and reads **unselectable UI elements** or **pictures** directly under your mouse pointer. Everything runs **100% locally** with no network calls at runtime.
+A lightweight, **100% offline** Windows background utility combining **Read Aloud (Text-to-Speech)** and **Voice Control & Dictation (Speech-to-Text)** in English and Hebrew: reads aloud selected text (and inline images) with **`Ctrl + Alt + R`**, translates Hebrew ↔ English and speaks it with **`Ctrl + Alt + T`**, describes the focused window in numbered sections with **`Ctrl + Alt + D`**, listens for offline voice commands, dictation, form navigation, scrolling, and text editing with **`Ctrl + Alt + L`**, walks and clicks browser links with **`Ctrl + Alt + N`**, and reads **unselectable UI elements**, **preview boxes**, or **pictures & diagrams** directly under your mouse pointer. Everything runs **100% locally** with no network calls at runtime.
 
 - **Full documentation & troubleshooting:** [README.md](README.md)
 - **Detailed installation, repair & uninstall guide:** [INSTALLATION_GUIDE.md](INSTALLATION_GUIDE.md)
-- **Repository:** [https://github.com/shaigotlib/TextToSpeech](https://github.com/shaigotlib/TextToSpeech)
-- **Direct ZIP download:** [https://github.com/shaigotlib/TextToSpeech/archive/refs/heads/master.zip](https://github.com/shaigotlib/TextToSpeech/archive/refs/heads/master.zip)
+- **Repository:** [https://github.com/shaigotlib/text-to-speech-to-text](https://github.com/shaigotlib/text-to-speech-to-text)
+- **Direct ZIP download:** [https://github.com/shaigotlib/text-to-speech-to-text/archive/refs/heads/master.zip](https://github.com/shaigotlib/text-to-speech-to-text/archive/refs/heads/master.zip)
 
 ---
 
@@ -14,16 +14,16 @@ A lightweight Windows background utility that reads aloud selected text (and inl
 Open **PowerShell** (`Win + X` → **Terminal** or **PowerShell**) and paste:
 
 ```powershell
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $d = "$env:TEMP\ReadAloudTTS-setup"; Invoke-WebRequest https://github.com/shaigotlib/TextToSpeech/archive/refs/heads/master.zip -OutFile "$d.zip" -UseBasicParsing; Expand-Archive "$d.zip" $d -Force; & "$d\TextToSpeech-master\install.bat"
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $d = "$env:TEMP\ReadAloudTTS-setup"; Invoke-WebRequest https://github.com/shaigotlib/text-to-speech-to-text/archive/refs/heads/master.zip -OutFile "$d.zip" -UseBasicParsing; Expand-Archive "$d.zip" $d -Force; & "$d\text-to-speech-to-text-master\install.bat"
 ```
 
 ### Manual Install Options
 
-- **ZIP (no Git):** Download and extract [master.zip](https://github.com/shaigotlib/TextToSpeech/archive/refs/heads/master.zip), then double-click **`install.bat`**.
+- **ZIP (no Git):** Download and extract [master.zip](https://github.com/shaigotlib/text-to-speech-to-text/archive/refs/heads/master.zip), then double-click **`install.bat`**.
 - **Git:**
   ```powershell
-  git clone https://github.com/shaigotlib/TextToSpeech.git
-  cd TextToSpeech
+  git clone https://github.com/shaigotlib/text-to-speech-to-text.git
+  cd text-to-speech-to-text
   .\install.ps1
   ```
 

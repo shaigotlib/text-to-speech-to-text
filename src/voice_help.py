@@ -332,7 +332,7 @@ def answer_help_with(
                 catalog = "\n".join(f"- {s['key']}: {s[lang]}" for s in HELP_SECTIONS)
                 lang_name = "Hebrew" if lang == LANG_HE else "English"
                 prompt = (
-                    f"You are the offline help assistant for Read Aloud Desktop Utility.\n"
+                    f"You are the offline help assistant for Text To Speech To Text (Read Aloud & Speech-to-Text utility).\n"
                     f"Using ONLY the reference catalog below, answer the user's request for help about: {t!r}.\n"
                     f"Reply concisely in {lang_name}, plain spoken sentences (no markdown or bullets), listing only the relevant voice commands or keyboard shortcuts from the catalog.\n\n"
                     f"CATALOG:\n{catalog}\n\n"

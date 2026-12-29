@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Installs, validates prerequisites, and registers the Read Aloud utility for automatic background startup on Windows.
+    Installs, validates prerequisites, and registers the Text To Speech To Text utility (offline Read Aloud & Speech-to-Text) for automatic background startup on Windows.
     Handles brand-new (empty) computers, checks for Python and upgrades older Python versions if needed,
     and asks user permission before installing or upgrading any software or package.
 .PARAMETER TestOnly
@@ -316,7 +316,7 @@ function Install-PythonFromWeb {
 }
 
 Write-Host "=========================================" -ForegroundColor Cyan
-Write-Host " Read Aloud Utility - Installation Setup " -ForegroundColor Cyan
+Write-Host " Text To Speech To Text - Setup          " -ForegroundColor Cyan
 Write-Host "=========================================" -ForegroundColor Cyan
 
 # -----------------------------------------------------------------------------
@@ -416,7 +416,7 @@ if (-not $SimulateNoPython -and -not $SimulateStoreAliasStub) {
 # If Python is not installed at all (or only broken stubs were found)
 if (-not $PythonExe) {
     Write-Warning "Python was NOT found on this computer."
-    Write-Host "Python 3.10+ is required for the Read Aloud utility." -ForegroundColor Yellow
+    Write-Host "Python 3.10+ is required for Text To Speech To Text." -ForegroundColor Yellow
     $allowInstallPy = Ask-UserPermission -PromptMessage "Would you like to install Python 3.12 now (python.org, for this user only)?" -DefaultYes $true
     if ($allowInstallPy) {
         $installSuccess = Install-PythonFromWeb
@@ -1097,7 +1097,7 @@ $ShortcutPath = Join-Path $StartupFolder "ReadAloudTTS.lnk"
 # (for example a Hebrew Windows user name).
 New-UnicodeShortcut -Path $ShortcutPath -Target $PythonWPath -Arguments "`"$TargetScriptPath`"" `
     -WorkingDirectory $TargetWorkingDir `
-    -Description 'Read Aloud Selected Text Background Utility (Ctrl+Alt+R read, Ctrl+Alt+T translate, Toggle: Ctrl+Alt+\)'
+    -Description 'Text To Speech To Text Background Utility (Ctrl+Alt+R read, Ctrl+Alt+T translate, Ctrl+Alt+D describe, Ctrl+Alt+L voice control & dictation)'
 
 Add-CreatedPath $ShortcutPath "file" "Startup-folder autostart shortcut"
 Write-Host "[OK] Startup shortcut created: $ShortcutPath" -ForegroundColor Green
@@ -1153,10 +1153,10 @@ if ($SandboxRoot) {
 }
 
 if (-not $TestOnly -and -not $SandboxRoot -and -not $NoLaunch) {
-    Write-Host "[*] Launching Read Aloud utility in background..." -ForegroundColor Yellow
+    Write-Host "[*] Launching Text To Speech To Text utility in background..." -ForegroundColor Yellow
     Start-Process -FilePath $PythonWPath -ArgumentList "`"$TargetScriptPath`"" -WorkingDirectory $TargetWorkingDir
     Start-Sleep -Seconds 1
-    Write-Host "[OK] Read Aloud utility is now active and running in the background!" -ForegroundColor Green
+    Write-Host "[OK] Text To Speech To Text utility is now active and running in the background!" -ForegroundColor Green
 } else {
     Write-Host "[OK] Test-only mode complete. Shortcut and prerequisites verified." -ForegroundColor Cyan
 }

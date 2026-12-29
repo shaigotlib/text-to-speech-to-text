@@ -1,7 +1,7 @@
 @echo off
-rem Read Aloud Background Launcher
+rem Text To Speech To Text Background Launcher
 echo ========================================================
-echo  Starting Read Aloud Desktop Utility in the background
+echo  Starting Text To Speech To Text in the background
 echo  Hotkeys (configurable in spech-to-text.cng):
 echo    Read / Stop:          Ctrl + Alt + R
 echo    Translate and read:   Ctrl + Alt + T
@@ -21,7 +21,7 @@ powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $
 rem Launch main.pyw silently using pythonw
 start "" pythonw "%~dp0main.pyw"
 
-echo [OK] Read Aloud is now running in your system tray!
+echo [OK] Text To Speech To Text is now running in your system tray!
 echo Select any text in PowerShell, Notepad, Outlook, etc.
 echo and press Ctrl + Alt + R to read it aloud.
 echo Press Ctrl + Alt + \ to toggle shortcut passthrough.

@@ -1,11 +1,11 @@
-# מדריך התחלה מהירה והתקנה — Read Aloud Desktop Utility
+# מדריך התחלה מהירה והתקנה — Text To Speech To Text
 
-כלי קל ומהיר הפועל ברקע ב-Windows: מקריא בקול כל טקסט מסומן (ותמונות שבתוכו) בלחיצה על **`Ctrl + Alt + R`**, מתרגם בין עברית לאנגלית ומקריא את התרגום עם **`Ctrl + Alt + T`**, מתאר את החלון הפעיל עם **`Ctrl + Alt + D`**, מאזין לבקשות קוליות אופליין על החלון הפעיל עם **`Ctrl + Alt + L`**, ומקריא גם **רכיבי ממשק שלא ניתן לסמן** (כפתורים, תפריטים, תוויות) או **תמונות ותרשימים** ישירות מתחת לסמן העכבר. הכל רץ **100% מקומית על המחשב** — התוכנה אינה מתחברת לאינטרנט בזמן העבודה.
+כלי קל, מהיר ו-**100% אופליין** ל-Windows המשלב **הקראה בקול (Text-to-Speech)** ו**שליטה קולית והכתבה (Speech-to-Text)** בעברית ובאנגלית: מקריא בקול כל טקסט מסומן (ותמונות שבתוכו) עם **`Ctrl + Alt + R`**, מתרגם בין עברית לאנגלית ומקריא את התרגום עם **`Ctrl + Alt + T`**, מתאר את החלון הפעיל בסעיפים ממוספרים עם **`Ctrl + Alt + D`**, מאזין לפקודות קוליות, הכתבה, ניווט בטפסים, גלילה ועריכת טקסט עם **`Ctrl + Alt + L`**, עובר ומקליק על קישורים בדפדפן עם **`Ctrl + Alt + N`**, ומקריא גם **רכיבי ממשק שלא ניתן לסמן**, **תיבות תצוגה** או **תמונות ותרשימים** ישירות מתחת לסמן העכבר. הכל רץ **100% מקומית על המחשב** — ללא חיבור לאינטרנט בזמן העבודה.
 
 - **תיעוד מלא, הגדרות ופתרון תקלות (אנגלית):** [README.md](README.md)
 - **מדריך התקנה, תיקון והסרה מפורט (אנגלית):** [INSTALLATION_GUIDE.md](INSTALLATION_GUIDE.md)
-- **מאגר הפרויקט ב-GitHub:** [https://github.com/shaigotlib/TextToSpeech](https://github.com/shaigotlib/TextToSpeech)
-- **הורדת ZIP ישירה:** [https://github.com/shaigotlib/TextToSpeech/archive/refs/heads/master.zip](https://github.com/shaigotlib/TextToSpeech/archive/refs/heads/master.zip)
+- **מאגר הפרויקט ב-GitHub:** [https://github.com/shaigotlib/text-to-speech-to-text](https://github.com/shaigotlib/text-to-speech-to-text)
+- **הורדת ZIP ישירה:** [https://github.com/shaigotlib/text-to-speech-to-text/archive/refs/heads/master.zip](https://github.com/shaigotlib/text-to-speech-to-text/archive/refs/heads/master.zip)
 
 ---
 
@@ -14,16 +14,16 @@
 פתחו **PowerShell** (`Win + X` ← **Terminal** או **PowerShell**) והדביקו:
 
 ```powershell
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $d = "$env:TEMP\ReadAloudTTS-setup"; Invoke-WebRequest https://github.com/shaigotlib/TextToSpeech/archive/refs/heads/master.zip -OutFile "$d.zip" -UseBasicParsing; Expand-Archive "$d.zip" $d -Force; & "$d\TextToSpeech-master\install.bat"
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $d = "$env:TEMP\ReadAloudTTS-setup"; Invoke-WebRequest https://github.com/shaigotlib/text-to-speech-to-text/archive/refs/heads/master.zip -OutFile "$d.zip" -UseBasicParsing; Expand-Archive "$d.zip" $d -Force; & "$d\text-to-speech-to-text-master\install.bat"
 ```
 
 ### אפשרויות התקנה ידניות
 
-- **קובץ ZIP (ללא Git):** הורידו וחלצו את [master.zip](https://github.com/shaigotlib/TextToSpeech/archive/refs/heads/master.zip), ולחצו לחיצה כפולה על **`install.bat`**.
+- **קובץ ZIP (ללא Git):** הורידו וחלצו את [master.zip](https://github.com/shaigotlib/text-to-speech-to-text/archive/refs/heads/master.zip), ולחצו לחיצה כפולה על **`install.bat`**.
 - **באמצעות Git:**
   ```powershell
-  git clone https://github.com/shaigotlib/TextToSpeech.git
-  cd TextToSpeech
+  git clone https://github.com/shaigotlib/text-to-speech-to-text.git
+  cd text-to-speech-to-text
   .\install.ps1
   ```
 

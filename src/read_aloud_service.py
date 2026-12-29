@@ -591,7 +591,7 @@ def match_spoken_confirm(text: str) -> Optional[str]:
         return "2"
     if any(t in ("3", "three", "third", "שלוש", "שלושה", "שלישי", "שלישית") for t in toks):
         return "3"
-    if any(t in ("yes", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm", "replace", "כן", "בטח", "אישור", "החלף", "תחליף") for t in toks):
+    if any(t in ("yes", "yeah", "yep", "yup", "ya", "yah", "ken", "sure", "ok", "okay", "confirm", "replace", "כן", "בטח", "ברור", "נכון", "אוקיי", "אוקי", "אישור", "החלף", "תחליף", "יס", "יאס") for t in toks):
         return "yes"
     return None
 
@@ -3549,6 +3549,16 @@ class ReadAloudService:
                     is_editable_selection = bool(ectx and ectx.is_editable)
             except Exception:
                 is_editable_selection = False
+        if is_editable_selection and self._voice_listener is None:
+            # Preload Whisper in background while translating/reading so the 2s voice confirmation
+            # after Ctrl+Alt+T has zero cold-start delay.
+            try:
+                vl = self.voice_listener
+                preload_fn = getattr(getattr(vl, "transcriber", None), "preload", None)
+                if vl.is_available() and callable(preload_fn):
+                    threading.Thread(target=preload_fn, daemon=True, name="WhisperPreload").start()
+            except Exception:
+                pass
         translated_text = self._translate_and_read(text, plan.source, plan.target)
         if is_editable_selection and translated_text:
             self._confirm_replace_editable_translation(translated_text, kb_lang)
@@ -3568,34 +3578,126 @@ class ReadAloudService:
         with self._replace_confirm_lock:
             self._replace_confirm_ev = ev
             self._replace_confirm_yes = False
-        self._enable_link_confirm_hotkeys(include_hebrew_key=(norm_lang(kb_lang) == LANG_HE))
+
+        def _is_cancelled() -> bool:
+            return ev.is_set() or (parent_stop is not None and parent_stop.is_set())
+
+        include_he_key = norm_lang(kb_lang) == LANG_HE or norm_lang(self._keyboard_language()) == LANG_HE
+        self._enable_link_confirm_hotkeys(include_hebrew_key=include_he_key)
+
+        mic_ctx = None
+        mic = None
         try:
             self._wait_speech_finish(parent_stop or ev)
-            if not ev.is_set() and not (parent_stop is not None and parent_stop.is_set()):
-                self.engine.say_notice(PROMPT_REPLACE_TRANSLATION[notice_lang])
-                self._wait_speech_finish(parent_stop or ev)
+
             confirmed = False
             explicit_no = False
             with self._replace_confirm_lock:
                 confirmed = self._replace_confirm_yes
-            if not confirmed and not ev.is_set() and not (parent_stop is not None and parent_stop.is_set()):
-                if self._voice_listener is not None or self.voice_listener.is_available():
+
+            voice_ready = not confirmed and not _is_cancelled() and (
+                self._voice_listener is not None or self.voice_listener.is_available()
+            )
+
+            # Inspect listen_once signature so real VoiceListener gets pre-opened mic, barge-in,
+            # short single-word VAD thresholds, and bilingual short_confirm=True, while lightweight
+            # unit-test mocks keep receiving only the arguments they accept.
+            listen_fn = self.voice_listener.listen_once if voice_ready else None
+            params = {}
+            has_varkw = False
+            if listen_fn is not None:
+                target_fn = getattr(listen_fn, "side_effect", None)
+                inspect_fn = target_fn if callable(target_fn) else listen_fn
+                try:
+                    params = inspect.signature(inspect_fn).parameters
+                    has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+                except (TypeError, ValueError):
+                    params = {}
+                    has_varkw = False
+
+            use_live_barge_in = (
+                voice_ready
+                and not has_varkw
+                and "is_tts_speaking" in params
+                and "short_confirm" in params
+            )
+
+            # Pre-open the microphone BEFORE speaking the prompt so there is ZERO waveInOpen /
+            # Bluetooth HFP wake-up delay eating into the 2-second confirmation window.
+            if use_live_barge_in:
+                open_mic_fn = getattr(self.voice_listener, "open_mic", None)
+                if callable(open_mic_fn):
                     try:
-                        # Do NOT pass force_language=True so both English "yes" and Hebrew "כן"
-                        # are recognized cleanly regardless of keyboard layout!
-                        res = self.voice_listener.listen_once(
-                            ev,
-                            hint_language=notice_lang,
-                            silence_timeout_s=timeout_s,
+                        mic_ctx = open_mic_fn()
+                        mic = mic_ctx.__enter__()
+                    except Exception as e:
+                        logging.debug(f"Translate replace confirm: mic pre-open failed: {e!r}")
+                        mic_ctx = None
+                        mic = None
+
+            if not confirmed and not _is_cancelled():
+                self.engine.say_notice(PROMPT_REPLACE_TRANSLATION[notice_lang])
+                if use_live_barge_in:
+                    # Wait briefly for real SAPI5 / Piper clip playback to flip is_speaking()=True
+                    # so listen_once tracks TTS cleanly and starts the 2s timer right after the prompt.
+                    if isinstance(self.engine, SpeechEngine) and not self.engine.is_speaking():
+                        start_deadline = time.monotonic() + 0.25
+                        while not _is_cancelled() and time.monotonic() < start_deadline:
+                            if self.engine.is_speaking():
+                                break
+                            time.sleep(0.02)
+                else:
+                    self._wait_speech_finish(parent_stop or ev)
+
+            with self._replace_confirm_lock:
+                confirmed = self._replace_confirm_yes
+
+            if not confirmed and not _is_cancelled():
+                if voice_ready and listen_fn is not None:
+                    try:
+                        # Mirror parent_stop into ev so pressing Ctrl+Alt+L also stops the listener.
+                        stop_bridge = None
+                        if parent_stop is not None and use_live_barge_in:
+                            def _bridge_parent():
+                                while not ev.is_set():
+                                    if parent_stop.is_set():
+                                        ev.set()
+                                        return
+                                    time.sleep(0.05)
+                            stop_bridge = threading.Thread(target=_bridge_parent, daemon=True)
+                            stop_bridge.start()
+
+                        kwargs = {
+                            "hint_language": notice_lang,
+                            "silence_timeout_s": timeout_s,
+                        }
+                        if use_live_barge_in:
+                            kwargs["min_speech_s"] = 0.10
+                            kwargs["end_silence_s"] = 0.35
+                            kwargs["min_rms"] = 0.004
+                            kwargs["short_confirm"] = True
+                            kwargs["is_tts_speaking"] = lambda: bool(
+                                self.engine.is_speaking() and not self.engine.is_paused()
+                            )
+                            kwargs["on_barge_in"] = lambda: self.engine.stop()
+                            if mic is not None:
+                                kwargs["mic"] = mic
+                        elif has_varkw or "short_confirm" in params:
+                            kwargs["short_confirm"] = True
+
+                        res = listen_fn(ev, **kwargs)
+                        ans = match_spoken_confirm(res.text) if res.status == "speech" else None
+                        logging.info(
+                            f"Translate replace confirm: status={res.status}, "
+                            f"text={res.text!r}, lang={res.language}, parsed={ans!r}."
                         )
                         if res.status == "speech":
-                            ans = match_spoken_confirm(res.text)
                             if ans == "yes":
                                 confirmed = True
                             else:
                                 explicit_no = True
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        logging.warning(f"Translate replace confirm voice listen failed: {e!r}")
                 else:
                     ev.wait(timeout_s)
             with self._replace_confirm_lock:
@@ -3607,6 +3709,12 @@ class ReadAloudService:
             elif explicit_no:
                 self.engine.say_notice(NOTICE_KEPT_ORIGINAL[notice_lang])
         finally:
+            ev.set()
+            if mic_ctx is not None:
+                try:
+                    mic_ctx.__exit__(None, None, None)
+                except Exception:
+                    pass
             with self._replace_confirm_lock:
                 if self._replace_confirm_ev is ev:
                     self._replace_confirm_ev = None
