@@ -3307,6 +3307,99 @@ class TestVerbalSectionsPlaybackAndDictation(unittest.TestCase):
             self.assertIn(NOTICE_REPLACED["en"], notices)
             self.assertTrue(tr_kwargs and tr_kwargs[0].get("short_confirm") is True)
 
+    def test_explicit_dictation_language_forces_whisper_and_enforces_script(self):
+        """When the user explicitly asks 'write in hebrew' / 'write in english':
+        1) listen_once MUST receive force_language=True with the requested language.
+        2) Any opposite-script text that still slips through is converted into the requested language.
+        3) After 'stop write' (or Hebrew transliteration 'סטופ רייט'), force_language turns off."""
+        from src.read_aloud_service import ReadAloudService, match_spoken_new_line, match_spoken_write_mode
+        from src.voice_listener import ListenResult
+        from src.window_assistant import WindowAssistant
+        from src.window_inspector import EditFocusContext
+
+        self.assertEqual(match_spoken_write_mode("סטופ רייט"), ("stop_writing", None, ""))
+        self.assertEqual(match_spoken_write_mode("רייט אין אינגליש"), ("write_lang", "en", ""))
+        self.assertTrue(match_spoken_new_line("Next row."))
+
+        snap = self._rich_snapshot()
+        inserted = []
+        capturer = mock.MagicMock()
+        capturer.insert_text.side_effect = lambda t: inserted.append(t) or True
+
+        inspector = mock.MagicMock()
+        inspector.inspect_focused.return_value = snap
+        inspector.focused_edit_context.return_value = EditFocusContext(
+            hwnd=1100, is_editable=True, prev_char=" ", process_name="Notepad.exe"
+        )
+
+        engine = mock.MagicMock()
+        engine.is_speaking.return_value = False
+        engine.is_paused.return_value = False
+        engine.has_hebrew_voice.return_value = True
+        engine.is_hebrew.return_value = False
+
+        translator = mock.MagicMock()
+        translator.is_installed.return_value = True
+        translator.translate_stream.side_effect = lambda txt, src, tgt: (
+            ["היי רוני"] if (src == "en" and tgt == "he") else ["Hello Roni"]
+        )
+
+        seen_listen_calls = []
+        script = [
+            ("write in hebrew", "en"),
+            ("היי רוני", "he"),
+            ("Hi Roney", "en"),       # simulated opposite-script slip while Hebrew is locked!
+            ("write in english", "en"),
+            ("שלום רוני", "he"),      # simulated opposite-script slip while English is locked!
+            ("stop write", "en"),
+            ("hello", "en"),          # back to normal listening (not writing, force_language=False)
+        ]
+        idx = [0]
+
+        def fake_listen_once(stop_ev, hint_language="en", silence_timeout_s=None, force_language=False, **kw):
+            seen_listen_calls.append((hint_language, force_language))
+            i = idx[0]
+            idx[0] += 1
+            if i < len(script):
+                t, l = script[i]
+                return ListenResult("speech", text=t, language=l)
+            return ListenResult("stopped")
+
+        listener = mock.MagicMock()
+        listener.is_available.return_value = True
+        listener.listen_once.side_effect = fake_listen_once
+
+        svc = ReadAloudService(
+            engine=engine,
+            capturer=capturer,
+            translator=translator,
+            hotkey_mgr=mock.MagicMock(),
+            feedback_beeps=False,
+            keyboard_language_fn=lambda: "en",
+            window_inspector=inspector,
+            window_assistant=WindowAssistant(local_model_getter=lambda: None),
+            voice_listener=listener,
+        )
+        svc.on_voice_listen_pressed()
+        svc._listen_thread.join(timeout=3.0)
+
+        # Call 0: before write_in_hebrew -> keyboard ('en'), force_language=False
+        # Call 1 & 2: inside write_in_hebrew -> ('he', True)
+        # Call 3: still inside write_in_hebrew when user says 'write in english' -> ('he', True)
+        # Call 4 & 5: inside write_in_english -> ('en', True)
+        # Call 6: after 'stop write' -> ('en', False)
+        self.assertEqual(seen_listen_calls[:7], [
+            ("en", False),
+            ("he", True),
+            ("he", True),
+            ("he", True),
+            ("en", True),
+            ("en", True),
+            ("en", False),
+        ])
+        # All dictated text strictly in the requested language!
+        self.assertEqual(inserted, ["היי רוני", "היי רוני", "Hello Roni"])
+
 
 class TestVoiceComponentManifest(unittest.TestCase):
     def test_voice_commands_component_is_pinned(self):

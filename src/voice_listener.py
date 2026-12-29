@@ -608,9 +608,10 @@ class WhisperTranscriber:
                     return txt, nsp, lp
 
                 text, no_speech_prob, avg_lp = _decode_for(lang)
-                # Short 1-word confirmations ('yes' / 'כן') often get a higher no_speech_prob
-                # despite an exact transcript; use a looser cutoff for them.
-                nsp_cutoff = 0.85 if (force_language or short_confirm) else NO_SPEECH_PROB_THRESHOLD
+                # Short 1-word confirmations ('yes' / 'כן', short_confirm=True) often get a higher
+                # no_speech_prob despite an exact transcript; use a looser cutoff for them while
+                # keeping the normal cutoff for forced-language dictation so silence never hallucinates.
+                nsp_cutoff = 0.85 if short_confirm else NO_SPEECH_PROB_THRESHOLD
 
                 # Bilingual fallback for short confirmations: if the primary language decode did not
                 # yield a clear yes/no word (e.g. Hebrew 'כן' misheard as English 'can'/'ken'), try
