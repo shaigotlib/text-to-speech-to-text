@@ -316,33 +316,36 @@ def match_spoken_write_mode(text: str, in_editable: bool = False) -> Optional[tu
         return None
     low = cleaned.lower()
     if re.match(
-        r"^(?:please\s+)?(?:stop|end|quit|finish)\s+(?:write|writing|dictating|typing)(?:\s+please)?$|"
+        r"^(?:please\s+)?(?:stop|end|quit|finish)\s+(?:to\s+)?(?:write|writing|right|dictate|dictating|type|typing)(?:\s+please)?$|"
         r"^(?:בבקשה\s+)?(?:(?:הפסק|תפסיק|עצור|תעצור)\s+(?:לכתוב|כתיבה|הכתבה)|סטופ\s+(?:רייט|רייטינג))(?:\s+בבקשה)?$",
         low,
     ):
         return ("stop_writing", None, "")
     if re.match(
-        r"^(?:please\s+)?(?:write|right|type|dictate|switch(?:\s+writing)?(?:\s+to)?)\s+(?:in\s+|to\s+)?hebrew(?:\s+please)?$|"
-        r"^(?:בבקשה\s+)?(?:(?:תכתוב|כתוב|לכתוב|עבור\s+לכתיבה)\s+בעברית|רייט\s+אין\s+היברו)(?:\s+בבקשה)?$",
+        r"^(?:please\s+)?(?:(?:start|begin|stop|switch)\s+)?(?:to\s+)?(?:write|writing|writes|right|rights|type|typing|dictate|dictating|switch(?:\s+writing)?)?\s*(?:in\s+|to\s+)?hebrew(?:\s+please)?$|"
+        r"^(?:בבקשה\s+)?(?:(?:(?:התחל|תתחיל)\s+)?(?:תכתוב|כתוב|לכתוב|עבור\s+לכתיבה)\s+בעברית|(?:סטארט\s+)?(?:רייט|ראית)\s+(?:אין|עם)\s+(?:היברו|היבו))(?:\s+בבקשה)?$",
         low,
     ):
-        return ("write_lang", LANG_HE, "")
+        if not re.match(r"^(?:please\s+)?(?:(?:in|to)\s+)?hebrew(?:\s+please)?$", low):
+            return ("write_lang", LANG_HE, "")
     if re.match(
-        r"^(?:please\s+)?(?:write|right|type|dictate|switch(?:\s+writing)?(?:\s+to)?)\s+(?:in\s+|to\s+)?english(?:\s+please)?$|"
-        r"^(?:בבקשה\s+)?(?:(?:תכתוב|כתוב|לכתוב|עבור\s+לכתיבה)\s+באנגלית|רייט\s+אין\s+אינגליש)(?:\s+בבקשה)?$",
+        r"^(?:please\s+)?(?:(?:start|begin|stop|switch)\s+)?(?:to\s+)?(?:write|writing|writes|right|rights|type|typing|dictate|dictating|switch(?:\s+writing)?)?\s*(?:in\s+|to\s+)?english(?:\s+please)?$|"
+        r"^(?:בבקשה\s+)?(?:(?:(?:התחל|תתחיל)\s+)?(?:תכתוב|כתוב|לכתוב|עבור\s+לכתיבה)\s+באנגלית|(?:סטארט\s+)?(?:רייט|ראית)\s+(?:אין|עם)\s+אינגליש)(?:\s+בבקשה)?$",
         low,
     ):
-        return ("write_lang", LANG_EN, "")
+        if not re.match(r"^(?:please\s+)?(?:(?:in|to)\s+)?english(?:\s+please)?$", low):
+            return ("write_lang", LANG_EN, "")
     if re.match(
         r"^(?:please\s+)?(?:(?:start|begin)(?:\s+to)?\s+)?(?:write|writing|dictate|dictating)(?:\s+please)?$|"
+        r"^(?:please\s+)?(?:start|begin)(?:\s+to)?\s+(?:right|rights)(?:\s+please)?$|"
         r"^(?:בבקשה\s+)?(?:(?:התחל|תתחיל)\s+לכתוב|כתוב|תכתוב)(?:\s+בבקשה)?$",
         low,
     ):
         return ("start_writing", None, "")
     # Whisper frequently transcribes standalone English "write" as its homophone "right" / "Right?".
-    # When keyboard focus is inside an editable box, treat bare "right" / "start to right" as "write"!
+    # When keyboard focus is inside an editable box (and not already dictating), treat bare "right" as "write"!
     if in_editable and re.match(
-        r"^(?:please\s+)?(?:(?:start|begin)(?:\s+to)?\s+)?right(?:\s+please)?$",
+        r"^(?:please\s+)?right(?:\s+please)?$",
         low,
     ):
         return ("start_writing", None, "")
@@ -2144,8 +2147,12 @@ class ReadAloudService:
                     stop_event.wait(0.05)
                 if stop_event.is_set():
                     break
-                explicit_dict_lang = self._dictation_lang if (self._writing_mode and not pending_confirm) else None
-                lang = explicit_dict_lang or norm_lang(self._keyboard_language()) or initial_lang
+                active_write_lang = (
+                    (self._dictation_lang or norm_lang(self._keyboard_language()) or initial_lang)
+                    if (self._writing_mode and not pending_confirm)
+                    else None
+                )
+                lang = active_write_lang or self._dictation_lang or norm_lang(self._keyboard_language()) or initial_lang
                 refreshed_for_utterance[0] = False
                 refresh_thread_box[0] = None
                 barge_in_occurred[0] = False
@@ -2154,7 +2161,7 @@ class ReadAloudService:
                     stop_event, lang, timeout_s,
                     on_speech_end, on_transcribe_empty,
                     is_tts_speaking, on_barge_in,
-                    force_language=bool(explicit_dict_lang),
+                    force_language=bool(active_write_lang),
                 )
                 self._voice_barge_in_active = False
                 if stop_event.is_set() or res.status == "stopped":
@@ -2589,8 +2596,8 @@ class ReadAloudService:
                 # 4. Write-mode toggle & dictation language commands ('write', 'stop write', 'write in Hebrew/English')
                 write_cmd = match_spoken_write_mode(spoken_q, in_editable=False)
                 edit_ctx_write = None
-                if write_cmd is None and re.match(
-                    r"^(?:please\s+)?(?:(?:start|begin)(?:\s+to)?\s+)?right(?:\s+please)?$",
+                if write_cmd is None and not self._writing_mode and re.match(
+                    r"^(?:please\s+)?right(?:\s+please)?$",
                     _clean_spoken_cmd(spoken_q),
                     re.I,
                 ):

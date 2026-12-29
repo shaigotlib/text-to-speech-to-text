@@ -3318,7 +3318,19 @@ class TestVerbalSectionsPlaybackAndDictation(unittest.TestCase):
         from src.window_inspector import EditFocusContext
 
         self.assertEqual(match_spoken_write_mode("סטופ רייט"), ("stop_writing", None, ""))
+        self.assertEqual(match_spoken_write_mode("stop right"), ("stop_writing", None, ""))
         self.assertEqual(match_spoken_write_mode("רייט אין אינגליש"), ("write_lang", "en", ""))
+        self.assertEqual(match_spoken_write_mode("Start right."), ("start_writing", None, ""))
+        self.assertEqual(match_spoken_write_mode("Start right in Hebrew."), ("write_lang", "he", ""))
+        self.assertEqual(match_spoken_write_mode("Stop right in Hebrew."), ("write_lang", "he", ""))
+        self.assertEqual(match_spoken_write_mode("Start writing Hebrew."), ("write_lang", "he", ""))
+        self.assertEqual(match_spoken_write_mode("writing Hebrew."), ("write_lang", "he", ""))
+        self.assertEqual(match_spoken_write_mode("התחל לכתוב בעברית"), ("write_lang", "he", ""))
+        self.assertEqual(match_spoken_write_mode("ראית עם היבו"), ("write_lang", "he", ""))
+        self.assertEqual(match_spoken_write_mode("Start right in English."), ("write_lang", "en", ""))
+        self.assertEqual(match_spoken_write_mode("Stop right in English."), ("write_lang", "en", ""))
+        self.assertIsNone(match_spoken_write_mode("translate to hebrew"))
+        self.assertIsNone(match_spoken_write_mode("Hebrew"))
         self.assertTrue(match_spoken_new_line("Next row."))
 
         snap = self._rich_snapshot()
