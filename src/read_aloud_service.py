@@ -316,33 +316,36 @@ def match_spoken_write_mode(text: str, in_editable: bool = False) -> Optional[tu
         return None
     low = cleaned.lower()
     if re.match(
-        r"^(?:please\s+)?(?:stop|end|quit|finish)\s+(?:write|writing|dictating|typing)(?:\s+please)?$|"
-        r"^(?:בבקשה\s+)?(?:הפסק|תפסיק|עצור|תעצור)\s+(?:לכתוב|כתיבה|הכתבה)(?:\s+בבקשה)?$",
+        r"^(?:please\s+)?(?:stop|end|quit|finish)\s+(?:to\s+)?(?:write|writing|right|dictate|dictating|type|typing)(?:\s+please)?$|"
+        r"^(?:בבקשה\s+)?(?:(?:הפסק|תפסיק|עצור|תעצור)\s+(?:לכתוב|כתיבה|הכתבה)|סטופ\s+(?:רייט|רייטינג))(?:\s+בבקשה)?$",
         low,
     ):
         return ("stop_writing", None, "")
     if re.match(
-        r"^(?:please\s+)?(?:write|right|type|dictate|switch(?:\s+writing)?(?:\s+to)?)\s+(?:in\s+|to\s+)?hebrew(?:\s+please)?$|"
-        r"^(?:בבקשה\s+)?(?:תכתוב|כתוב|לכתוב|עבור\s+לכתיבה)\s+בעברית(?:\s+בבקשה)?$",
+        r"^(?:please\s+)?(?:(?:start|begin|stop|switch)\s+)?(?:to\s+)?(?:write|writing|writes|right|rights|type|typing|dictate|dictating|switch(?:\s+writing)?)?\s*(?:in\s+|to\s+)?hebrew(?:\s+please)?$|"
+        r"^(?:בבקשה\s+)?(?:(?:(?:התחל|תתחיל)\s+)?(?:תכתוב|כתוב|לכתוב|עבור\s+לכתיבה)\s+בעברית|(?:סטארט\s+)?(?:רייט|ראית)\s+(?:אין|עם)\s+(?:היברו|היבו))(?:\s+בבקשה)?$",
         low,
     ):
-        return ("write_lang", LANG_HE, "")
+        if not re.match(r"^(?:please\s+)?(?:(?:in|to)\s+)?hebrew(?:\s+please)?$", low):
+            return ("write_lang", LANG_HE, "")
     if re.match(
-        r"^(?:please\s+)?(?:write|right|type|dictate|switch(?:\s+writing)?(?:\s+to)?)\s+(?:in\s+|to\s+)?english(?:\s+please)?$|"
-        r"^(?:בבקשה\s+)?(?:תכתוב|כתוב|לכתוב|עבור\s+לכתיבה)\s+באנגלית(?:\s+בבקשה)?$",
+        r"^(?:please\s+)?(?:(?:start|begin|stop|switch)\s+)?(?:to\s+)?(?:write|writing|writes|right|rights|type|typing|dictate|dictating|switch(?:\s+writing)?)?\s*(?:in\s+|to\s+)?english(?:\s+please)?$|"
+        r"^(?:בבקשה\s+)?(?:(?:(?:התחל|תתחיל)\s+)?(?:תכתוב|כתוב|לכתוב|עבור\s+לכתיבה)\s+באנגלית|(?:סטארט\s+)?(?:רייט|ראית)\s+(?:אין|עם)\s+אינגליש)(?:\s+בבקשה)?$",
         low,
     ):
-        return ("write_lang", LANG_EN, "")
+        if not re.match(r"^(?:please\s+)?(?:(?:in|to)\s+)?english(?:\s+please)?$", low):
+            return ("write_lang", LANG_EN, "")
     if re.match(
         r"^(?:please\s+)?(?:(?:start|begin)(?:\s+to)?\s+)?(?:write|writing|dictate|dictating)(?:\s+please)?$|"
+        r"^(?:please\s+)?(?:start|begin)(?:\s+to)?\s+(?:right|rights)(?:\s+please)?$|"
         r"^(?:בבקשה\s+)?(?:(?:התחל|תתחיל)\s+לכתוב|כתוב|תכתוב)(?:\s+בבקשה)?$",
         low,
     ):
         return ("start_writing", None, "")
     # Whisper frequently transcribes standalone English "write" as its homophone "right" / "Right?".
-    # When keyboard focus is inside an editable box, treat bare "right" / "start to right" as "write"!
+    # When keyboard focus is inside an editable box (and not already dictating), treat bare "right" as "write"!
     if in_editable and re.match(
-        r"^(?:please\s+)?(?:(?:start|begin)(?:\s+to)?\s+)?right(?:\s+please)?$",
+        r"^(?:please\s+)?right(?:\s+please)?$",
         low,
     ):
         return ("start_writing", None, "")
@@ -389,7 +392,7 @@ def match_spoken_new_line(text: str) -> bool:
     low = cleaned.lower()
     return bool(
         re.match(
-            r"^(?:(?:please|go\s+to|move\s+to)\s+)?(?:a\s+|the\s+)?(?:new\s*line|next\s+line)(?:\s+please)?$|"
+            r"^(?:(?:please|go\s+to|move\s+to)\s+)?(?:a\s+|the\s+)?(?:new\s*(?:line|row)|next\s+(?:line|row))(?:\s+please)?$|"
             r"^(?:בבקשה\s+)?(?:(?:עבור\s+ל|עבור\s+)?(?:שורה\s+חדשה|ל?שורה\s+ה?באה)|(?:רד|תרד)\s+שורה)(?:\s+בבקשה)?$",
             low,
         )
@@ -1905,7 +1908,7 @@ class ReadAloudService:
 
     def _listen_once_with_hooks(self, stop_event: threading.Event, hint_language: str,
                                 timeout_s: Optional[float], on_speech_end, on_transcribe_empty,
-                                is_tts_speaking, on_barge_in):
+                                is_tts_speaking, on_barge_in, force_language: bool = False):
         fn = self.voice_listener.listen_once
         target = getattr(fn, "side_effect", None)
         inspect_fn = target if callable(target) else fn
@@ -1913,6 +1916,7 @@ class ReadAloudService:
             params = inspect.signature(inspect_fn).parameters
         except (TypeError, ValueError):
             params = {}
+        has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
         kwargs = {
             "hint_language": hint_language,
             "silence_timeout_s": timeout_s,
@@ -1925,6 +1929,8 @@ class ReadAloudService:
             kwargs["is_tts_speaking"] = is_tts_speaking
         if "on_barge_in" in params:
             kwargs["on_barge_in"] = on_barge_in
+        if force_language and (has_varkw or "force_language" in params):
+            kwargs["force_language"] = True
         supports_barge_in = "is_tts_speaking" in params
         return fn(stop_event, **kwargs), supports_barge_in
 
@@ -2011,6 +2017,29 @@ class ReadAloudService:
             if is_browser_process(proc_low):
                 return True
             return any(p in proc_low for p in ("claude", "teams", "slack", "discord", "whatsapp", "antigravity"))
+
+        def _enforce_explicit_dictation_lang(raw_text: str) -> str:
+            """When the user explicitly requested a dictation language ('write in Hebrew' /
+            'write in English'), guarantee that any opposite-script text that slipped past STT
+            is converted into the requested language before writing."""
+            target = self._dictation_lang
+            if not target or not raw_text:
+                return raw_text
+            if target == LANG_HE and re.search(r"[A-Za-z]", raw_text):
+                converted = self._translate_for_images(raw_text, LANG_EN, LANG_HE)
+                if converted and converted.strip():
+                    logging.info(
+                        f"Ctrl+Alt+L: enforced explicit Hebrew dictation: {raw_text!r} -> {converted.strip()!r}."
+                    )
+                    return converted.strip()
+            elif target == LANG_EN and re.search(r"[\u0590-\u05ff]", raw_text):
+                converted = self._translate_for_images(raw_text, LANG_HE, LANG_EN)
+                if converted and converted.strip():
+                    logging.info(
+                        f"Ctrl+Alt+L: enforced explicit English dictation: {raw_text!r} -> {converted.strip()!r}."
+                    )
+                    return converted.strip()
+            return raw_text
 
         def _insert_dictated(raw_text: str, edit_ctx=None) -> bool:
             if not hasattr(self.capturer, "insert_text"):
@@ -2118,7 +2147,12 @@ class ReadAloudService:
                     stop_event.wait(0.05)
                 if stop_event.is_set():
                     break
-                lang = self._dictation_lang or norm_lang(self._keyboard_language()) or initial_lang
+                active_write_lang = (
+                    (self._dictation_lang or norm_lang(self._keyboard_language()) or initial_lang)
+                    if (self._writing_mode and not pending_confirm)
+                    else None
+                )
+                lang = active_write_lang or self._dictation_lang or norm_lang(self._keyboard_language()) or initial_lang
                 refreshed_for_utterance[0] = False
                 refresh_thread_box[0] = None
                 barge_in_occurred[0] = False
@@ -2127,6 +2161,7 @@ class ReadAloudService:
                     stop_event, lang, timeout_s,
                     on_speech_end, on_transcribe_empty,
                     is_tts_speaking, on_barge_in,
+                    force_language=bool(active_write_lang),
                 )
                 self._voice_barge_in_active = False
                 if stop_event.is_set() or res.status == "stopped":
@@ -2561,8 +2596,8 @@ class ReadAloudService:
                 # 4. Write-mode toggle & dictation language commands ('write', 'stop write', 'write in Hebrew/English')
                 write_cmd = match_spoken_write_mode(spoken_q, in_editable=False)
                 edit_ctx_write = None
-                if write_cmd is None and re.match(
-                    r"^(?:please\s+)?(?:(?:start|begin)(?:\s+to)?\s+)?right(?:\s+please)?$",
+                if write_cmd is None and not self._writing_mode and re.match(
+                    r"^(?:please\s+)?right(?:\s+please)?$",
                     _clean_spoken_cmd(spoken_q),
                     re.I,
                 ):
@@ -2575,6 +2610,7 @@ class ReadAloudService:
                     w_kind, w_lang, w_inline = write_cmd
                     if w_kind == "stop_writing":
                         self._writing_mode = False
+                        self._dictation_lang = None
                         logging.info("Ctrl+Alt+L: stopped writing mode (still listening).")
                         self.engine.say_notice(NOTICE_STOPPED_WRITING[notice_lang])
                         _settle_after_notice()
@@ -2909,8 +2945,9 @@ class ReadAloudService:
                         _settle_after_notice()
                         continue
                     cue_stop()
-                    logging.info(f"Ctrl+Alt+L: dictating into editable field ({len(spoken_q)} chars).")
-                    _insert_dictated(spoken_q, edit_ctx)
+                    text_to_write = _enforce_explicit_dictation_lang(spoken_q)
+                    logging.info(f"Ctrl+Alt+L: dictating into editable field ({len(text_to_write)} chars).")
+                    _insert_dictated(text_to_write, edit_ctx)
                     continue
 
                 # 8. "Describe the focused window" / "תאר את החלון שבפוקוס" (behaves like Ctrl+Alt+D)
@@ -3230,6 +3267,8 @@ class ReadAloudService:
             kwargs["on_transcribe_empty"] = on_transcribe_empty
         if has_varkw or "force_language" in params:
             kwargs["force_language"] = True
+        if has_varkw or "short_confirm" in params:
+            kwargs["short_confirm"] = True
         if has_varkw or "min_speech_s" in params:
             kwargs["min_speech_s"] = 0.10
         if has_varkw or "end_silence_s" in params:
